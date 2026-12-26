@@ -129,6 +129,33 @@ class DailyBaselineTests(unittest.TestCase):
     def compare(self, *, hosted=False):
         return compare_endurance(self.before, self.after, backend='postgresql', profile=self.profile, hosted=hosted)
 
+    def test_first_reference_validates_evidence_without_reporting_a_pass(self):
+        report = self.temp / 'initial.json'
+        command = [
+            sys.executable,
+            '-m',
+            'tools.runners.endurance_baseline',
+            '--initial-reference',
+            str(self.after),
+            '--backend',
+            'postgresql',
+            '--profile',
+            str(self.profile),
+            '--output',
+            str(report),
+        ]
+        self.assertNotEqual(subprocess.run(command, cwd=REPO, capture_output=True).returncode, 0)
+        command.append('--allow-series-start')
+        run = subprocess.run(command, cwd=REPO, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = json.loads(report.read_text())
+        self.assertEqual(result['status'], 'BASELINE_ONLY')
+        self.assertFalse(result['passed'])
+        self.assertEqual(result['metrics'], {})
+        (self.phase / 'requests.jsonl').unlink()
+        self.assertNotEqual(subprocess.run(command, cwd=REPO, capture_output=True).returncode, 0)
+        self.assertEqual(json.loads(report.read_text())['status'], 'INCOMPLETE')
+
     def test_automatic_series_start_preserves_strict_and_incomplete_verdicts(self):
         def automatic():
             return compare_endurance(
@@ -527,6 +554,33 @@ class DailyBaselineTests(unittest.TestCase):
                 self.assertEqual(summary.count('--allow-series-start'), 2)
                 self.assertNotIn('--box-backend opensandbox', summary)
                 self.assertEqual(run.returncode, 0 if outcome == 'success' else 1, run.stderr)
+
+    def test_only_an_unpinned_new_fork_can_bootstrap_a_daily(self):
+        step = next(s for s in WORKFLOW['coverage']['steps'] if s.get('id') == 'baseline')
+        for fork, pin, rows, permitted in [
+            ('true', '', 0, True),
+            ('false', '', 0, False),
+            ('true', '42', 0, False),
+            ('true', '', 50, False),
+        ]:
+            with self.subTest(fork=fork, pin=pin, rows=rows):
+                output = self.temp / 'outputs'
+                output.write_text('')
+                env = dict(
+                    os.environ,
+                    GITHUB_REPOSITORY='org/project',
+                    DEFAULT_BRANCH='master',
+                    GITHUB_RUN_ID='100',
+                    BASELINE_PIN=pin,
+                    INITIAL_FORK=fork,
+                    GITHUB_OUTPUT=str(output),
+                    ROWS=str(rows),
+                    GITHUB_STEP_SUMMARY=str(self.temp / 'summary'),
+                )
+                stub = 'gh() { for ((i=1;i<=ROWS;i++)); do printf "%d\\t1\\t%040d\\tcancelled\\n" "$i" "$i"; done; }\n'
+                run = subprocess.run(['bash', '-c', stub + step['run']], cwd=self.temp, env=env, capture_output=True)
+                self.assertEqual(run.returncode == 0, permitted, run.stderr)
+                self.assertEqual(output.read_text().strip(), 'initial=true' if permitted else '')
 
     def test_workflow_selects_an_earlier_scheduled_attempt_and_cannot_pin_itself(self):
         steps = WORKFLOW['coverage']['steps']

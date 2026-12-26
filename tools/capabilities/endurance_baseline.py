@@ -223,6 +223,18 @@ def compare_endurance(
     try:
         phases = _load(profile)['phases']
         _require(phases and len({p['name'] for p in phases}) == len(phases), 'empty or duplicate phases')
+        if before is None:
+            context = 'candidate'
+            _require(allow_series_start, 'initial reference not authorized')
+            root = _run(Path(after), backend)
+            _, identity = _contract(root, backend, phases, hosted, box_backend)
+            _require(identity, 'missing run ID')
+            for phase in phases:
+                context = f'candidate/{phase["name"]}'
+                _measure(root, phase, baseline=False)
+            result.update(before=None, status='BASELINE_ONLY', passed=False)
+            result['warnings'].append('Initial reference validated. No relative performance verdict.')
+            return result
         roots, contracts, ids = [], [], []
         for context, path in [('baseline', before), ('candidate', after)]:
             root = _run(Path(path), backend)

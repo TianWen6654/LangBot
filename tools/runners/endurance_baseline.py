@@ -45,8 +45,9 @@ def render_box_rss(shadow):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('before', type=Path)
+    parser.add_argument('before', type=Path, nargs='?')
     parser.add_argument('after', type=Path)
+    parser.add_argument('--initial-reference', action='store_true', help='Validate a first candidate without a pair')
     parser.add_argument('--backend', required=True, choices=('sqlite', 'postgresql'))
     parser.add_argument('--box-backend', choices=('docker', 'opensandbox'), default='docker')
     parser.add_argument('--profile', type=Path, default=NIGHTLY, help='expected phase JSON (default nightly-pressure)')
@@ -58,6 +59,8 @@ def main(argv=None):
         help='Allow a validated plugin version or oracle revision to start a new scheduled series',
     )
     args = parser.parse_args(argv)
+    if args.initial_reference != (args.before is None) or (args.initial_reference and not args.allow_series_start):
+        parser.error('Provide both runs, or a single candidate with --initial-reference --allow-series-start')
     result = compare_endurance(
         args.before,
         args.after,
