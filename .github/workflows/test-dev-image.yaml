@@ -31,10 +31,10 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
-      - name: Download the triggering build's Core digest
+      - name: Download the triggering Core build
         uses: actions/download-artifact@v4
         with:
-          name: dev-image-reference-${{ github.event.workflow_run.run_attempt }}
+          name: dev-image-${{ github.event.repository.fork && vars.ENABLE_DOCKER_PUBLISH != 'true' && 'local' || 'reference' }}-${{ github.event.workflow_run.run_attempt }}
           path: ${{ runner.temp }}/image-reference
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
@@ -43,13 +43,20 @@ jobs:
         working-directory: ./docker
         shell: bash
         env:
+          LOCAL_BUILD: ${{ github.event.repository.fork && vars.ENABLE_DOCKER_PUBLISH != 'true' }}
           EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          mapfile -t lines < "$RUNNER_TEMP/image-reference/langbot-image.txt"
-          [[ ${#lines[@]} == 1 && ${lines[0]} =~ ^([a-f0-9]{40})[[:space:]](sha256:[a-f0-9]{64})$ ]]
-          [[ "${BASH_REMATCH[1]}" == "$EXPECTED_SHA" ]]
-          image="rockchin/langbot@${BASH_REMATCH[2]}"
+          if [[ "$LOCAL_BUILD" == true ]]; then
+            image="langbot-ci:$EXPECTED_SHA"
+            docker load --input "$RUNNER_TEMP/image-reference/core-image.tar.gz"
+            docker image inspect "$image" >/dev/null
+          else
+            mapfile -t lines < "$RUNNER_TEMP/image-reference/langbot-image.txt"
+            [[ ${#lines[@]} == 1 && ${lines[0]} =~ ^([a-f0-9]{40})[[:space:]](sha256:[a-f0-9]{64})$ ]]
+            [[ "${BASH_REMATCH[1]}" == "$EXPECTED_SHA" ]]
+            image="rockchin/langbot@${BASH_REMATCH[2]}"
+          fi
           {
             echo 'services:'
             for service in langbot langbot_box langbot_plugin_runtime; do

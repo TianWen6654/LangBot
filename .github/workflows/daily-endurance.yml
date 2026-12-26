@@ -1345,7 +1345,7 @@ jobs:
 
   dify-cloud:
     name: Daily Dify Cloud Agent regression
-    if: github.event_name == 'schedule' || (inputs.require_live_dify && inputs.validation_scope != 'opensandbox_only')
+    if: (github.event_name == 'schedule' && (github.event.repository.fork != true || vars.ENABLE_LIVE_DIFY == 'true')) || (inputs.require_live_dify && inputs.validation_scope != 'opensandbox_only')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -1655,7 +1655,7 @@ jobs:
           LONG_SOAK: ${{ github.event_name == 'schedule' || (inputs.validation_scope == 'full' && inputs.include_long_soak) }}
           OSB_ONLY: ${{ inputs.validation_scope == 'opensandbox_only' }}
           FULL_MATRIX: ${{ github.event_name == 'schedule' || inputs.validation_scope == 'full' }}
-          LIVE_DIFY: ${{ github.event_name == 'schedule' || inputs.require_live_dify }}
+          LIVE_DIFY: ${{ (github.event_name == 'schedule' && (github.event.repository.fork != true || vars.ENABLE_LIVE_DIFY == 'true')) || inputs.require_live_dify }}
         run: |
           python3 - <<'PY_VERDICT'
           import json, os
@@ -1707,7 +1707,7 @@ jobs:
               elif not full_matrix:
                   summary.write('\nWorkload-only run: no matrix or migration acceptance.\n')
               if not live_dify:
-                  summary.write('\nManual run did not select credentialed Dify acceptance.\n')
+                  summary.write('\nCredentialed Dify acceptance was not selected for this run.\n')
               evidence = jobs.get('coverage', {}).get('outputs', {})
               performance = evidence.get('performance') or ('NOT_SELECTED' if osb_only else 'INCOMPLETE')
               summary.write(f'\nPerformance comparison: {performance}\n')

@@ -64,6 +64,7 @@ jobs:
           IMMUTABLE_TAG: ${{ inputs.immutable_tag }}
 
       - name: Login to Docker Hub
+        if: (github.event.repository.fork != true || vars.ENABLE_DOCKER_PUBLISH == 'true')
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
@@ -74,7 +75,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
+          load: ${{ github.event.repository.fork && vars.ENABLE_DOCKER_PUBLISH != 'true' }}
+          push: ${{ (github.event.repository.fork != true || vars.ENABLE_DOCKER_PUBLISH == 'true') }}
           build-args: |
             LANGBOT_BUILD_REVISION=${{ github.sha }}
           tags: ${{ steps.image.outputs.tags }}
@@ -82,7 +84,25 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
+      - name: Save the local Core image for the Compose test
+        shell: bash
+        if: github.event.repository.fork && vars.ENABLE_DOCKER_PUBLISH != 'true'
+        run: |
+          docker tag "rockchin/langbot:${GITHUB_REF_NAME//\//-}" "langbot-ci:$GITHUB_SHA"
+          docker save "langbot-ci:$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/core-image.tar.gz"
+
+      - name: Transfer the local Core image
+        if: github.event.repository.fork && vars.ENABLE_DOCKER_PUBLISH != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-image-local-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
       - name: Record image digest
+        if: (github.event.repository.fork != true || vars.ENABLE_DOCKER_PUBLISH == 'true')
         shell: bash
         env:
           TAGS: ${{ steps.image.outputs.tags }}
@@ -98,6 +118,7 @@ jobs:
           printf '%s %s\n' "$GITHUB_SHA" "$DIGEST" > "$RUNNER_TEMP/langbot-image.txt"
 
       - name: Pass the exact Core image to Test Dev Image
+        if: (github.event.repository.fork != true || vars.ENABLE_DOCKER_PUBLISH == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: dev-image-reference-${{ github.run_attempt }}
@@ -111,7 +132,7 @@ jobs:
         with:
           context: .
           target: langbot-extra
-          push: true
+          push: ${{ (github.event.repository.fork != true || vars.ENABLE_DOCKER_PUBLISH == 'true') }}
           build-args: |
             LANGBOT_BUILD_REVISION=${{ github.sha }}
             LANGBOT_EXTRA=opensandbox
@@ -121,7 +142,7 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: Record OpenSandbox Box image digest
-        if: steps.box.outcome == 'success'
+        if: steps.box.outcome == 'success' && (github.event.repository.fork != true || vars.ENABLE_DOCKER_PUBLISH == 'true')
         env:
           DIGEST: ${{ steps.box.outputs.digest }}
         run: |
