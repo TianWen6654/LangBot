@@ -1,11 +1,15 @@
-import mime from 'mime';
-
 const BUILT_IN_FORMATS = [
   { label: 'PDF', extensions: ['.pdf'] },
   { label: 'DOCX', extensions: ['.docx'] },
   { label: 'TXT', extensions: ['.txt'] },
   { label: 'Markdown', extensions: ['.md', '.markdown'] },
-  { label: 'HTML', extensions: ['.html'] },
+  { label: 'HTML', extensions: ['.html', '.htm'] },
+  { label: 'PNG', extensions: ['.png'] },
+  { label: 'JPEG', extensions: ['.jpg', '.jpeg'] },
+  { label: 'WebP', extensions: ['.webp'] },
+  { label: 'GIF', extensions: ['.gif'] },
+  { label: 'BMP', extensions: ['.bmp'] },
+  { label: 'TIFF', extensions: ['.tif', '.tiff'] },
   { label: 'ZIP', extensions: ['.zip'] },
 ];
 
@@ -15,25 +19,53 @@ function extensionOf(name: string) {
   return name.toLowerCase().match(/\.[^.]+$/)?.[0] ?? '';
 }
 
-/** Core passes parsers a type guessed from the name, so match by name first. */
-export function documentType(file: File) {
-  const reported = file.type === 'application/octet-stream' ? '' : file.type;
-  return mime.getType(extensionOf(file.name)) ?? reported;
+function unicodeBom(bytes: Uint8Array) {
+  // UTF-32 LE shares its first two bytes with UTF-16 LE.
+  if (bytes[0] === 0xff && bytes[1] === 0xfe)
+    return bytes[2] === 0 && bytes[3] === 0 ? 'utf-32le' : 'utf-16le';
+  if (
+    bytes[0] === 0 &&
+    bytes[1] === 0 &&
+    bytes[2] === 0xfe &&
+    bytes[3] === 0xff
+  )
+    return 'utf-32be';
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
 }
 
-/** Format hints for the drop zone, including installed parsers. */
-export function uploadFormats(parserTypes: string[]) {
-  const labels = new Set(BUILT_IN_FORMATS.map((f) => f.label));
-  for (const type of parserTypes) {
-    const extensions = [...(mime.getAllExtensions(type) ?? [])].map(
-      (extension) => `.${extension}`,
-    );
-    if (!extensions.some((e) => builtInExtensions.includes(e))) {
-      const primary = mime.getExtension(type);
-      if (primary) labels.add(primary.toUpperCase());
+// TextDecoder does not support UTF-32. Only decode complete Unicode scalars.
+function decodeUtf32(bytes: Uint8Array, littleEndian: boolean) {
+  if (bytes.byteLength % 4) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let text = '';
+  for (let offset = 4; offset < bytes.byteLength; offset += 4) {
+    const point = view.getUint32(offset, littleEndian);
+    if (!point || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff))
+      return;
+    text += String.fromCodePoint(point);
+  }
+  return text;
+}
+
+// Original previews outlive the first Markdown revision. Follow LangRAG's BOM
+// precedence, then try strict UTF-8 and the supported legacy CJK fallbacks.
+export function decodeOriginalText(bytes: Uint8Array): string | undefined {
+  const bom = unicodeBom(bytes);
+  if (bom === 'utf-32le' || bom === 'utf-32be')
+    return decodeUtf32(bytes, bom === 'utf-32le');
+  for (const encoding of bom ? [bom] : ['utf-8', 'gb18030', 'big5']) {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      return text.includes('\0') ? undefined : text;
+    } catch {
+      // Only unmarked text can fall back to another encoding.
     }
   }
-  return [...labels];
+}
+
+/** Format hints for the drop zone. */
+export function uploadFormats() {
+  return BUILT_IN_FORMATS.map((f) => f.label);
 }
 
 /**
@@ -47,20 +79,7 @@ export async function langRAGCanParse(file: File) {
   if (builtInExtensions.includes(extension)) return true;
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const utf16 =
-    bytes[0] === 0xff && bytes[1] === 0xfe
-      ? 'utf-16le'
-      : bytes[0] === 0xfe && bytes[1] === 0xff
-        ? 'utf-16be'
-        : null;
-  if (utf16) {
-    try {
-      const text = new TextDecoder(utf16, { fatal: true }).decode(bytes);
-      return !text.includes('\0');
-    } catch {
-      return false;
-    }
-  }
+  if (unicodeBom(bytes)) return decodeOriginalText(bytes) !== undefined;
   // Tab, LF, VT, FF and CR occur in text; ESC is used by ISO-2022-JP.
   return bytes.every(
     (byte) => byte >= 0x20 || (byte >= 0x09 && byte <= 0x0d) || byte === 0x1b,

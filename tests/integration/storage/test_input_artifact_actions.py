@@ -15,6 +15,7 @@ from langbot_plugin.api.entities.builtin.platform.message import File, MessageCh
 from langbot_plugin.api.entities.builtin.runner.resources import AgentResources
 from langbot_plugin.entities.io.actions.enums import PluginToRuntimeAction as Action
 
+from langbot.pkg.agent.runner.run_inputs import InputGrant
 from langbot.pkg.agent.runner import input_media
 from langbot.pkg.box.binding import run_context
 from langbot.pkg.agent.runner.session_registry import AgentRunSessionRegistry
@@ -75,7 +76,7 @@ async def input_actions(artifact_replicas, monkeypatch):
 
     handler = Handler()
     input_attachment_actions.register(handler)
-    return SimpleNamespace(
+    yield SimpleNamespace(
         case=case,
         query=query,
         run_id=run_id,
@@ -85,6 +86,7 @@ async def input_actions(artifact_replicas, monkeypatch):
         raw=handler.actions[Action.READ_INPUT_ATTACHMENT],
         arguments={'run_id': run_id, 'ref': 'att-1', 'caller_plugin_identity': 'test/runner'},
     )
+    run_context(query).inputs.close()
 
 
 async def _count(case):
@@ -92,24 +94,32 @@ async def _count(case):
         return (await uow.execute(sa.select(sa.func.count()).select_from(Artifact))).scalar_one()
 
 
-async def test_first_content_read_creates_one_run_asset_and_reuses_it(input_actions):
+async def test_first_content_read_creates_one_run_asset_and_reuses_it(input_actions, monkeypatch):
     x = input_actions
     response = await x.render({**x.arguments, 'offset': 1, 'max_chars': 2})
     assert response.code == 0
     result = json.loads(response.data['contents'][0]['text'])
     assert result['text'] == '猫🙂' and result['next_offset'] == 3
     assert result['artifact']['source'] == 'input_attachment'
-    asset_id = run_context(x.query).inputs.artifact_refs['att-1']
+    asset_id = run_context(x.query).inputs.entries['att-1'].materialized
     assert await _count(x.case) == 1
+    service = x.case.a.app.artifact_service
+    original = service.read_run_input
+
+    async def check_snapshot(context, asset, **options):
+        assert options['cached_content'] == _BODY
+        return await original(context, asset, **options)
+
+    monkeypatch.setattr(service, 'read_run_input', check_snapshot)
     raw = await x.raw(x.arguments)
     assert raw.code == 0 and base64.b64decode(raw.data['content']) == _BODY
     assert await _count(x.case) == 1
     assert run_context(x.query).inputs.read_bytes == 2 * len(_BODY)
     other_run = str(uuid.uuid4())
     await x.register(other_run)
-    with pytest.raises(FileNotFoundError):
-        await x.render({**x.arguments, 'run_id': other_run})
-    assert run_context(x.query).inputs.artifact_refs['att-1'] == asset_id
+    rejected = await x.render({**x.arguments, 'run_id': other_run})
+    assert rejected.code != 0 and 'expired' in rejected.message
+    assert run_context(x.query).inputs.entries['att-1'].materialized == asset_id
     assert (await x.case.a.client.get('/api/v1/artifacts/' + asset_id, headers=x.case.headers)).status_code == 404
 
 
@@ -133,8 +143,8 @@ async def test_uploaded_debug_ids_require_an_authorized_live_run_binding(input_a
                 + dt.timedelta(minutes=5),
             )
         )
-    x.query._input_artifact_ids = frozenset({metadata['id']})
-    x.query._input_artifact_context = x.case.context
+    inputs = run_context(x.query).inputs
+    inputs.grant = InputGrant(x.case.context, frozenset({metadata['id']}))
     request = {**x.arguments, 'ref': metadata['id']}
     with pytest.raises(FileNotFoundError):
         await x.render(request)
@@ -150,7 +160,7 @@ async def test_uploaded_debug_ids_require_an_authorized_live_run_binding(input_a
     assert result['text'] == _BODY.decode() and result['artifact']['id'] == metadata['id']
     assert await _count(x.case) == 1
     # Frozen Host authorization is carried by the exact run reference, not a later actor value.
-    x.query._input_artifact_context = foreign_owner
+    inputs.grant = replace(inputs.grant, sender=foreign_owner)
     response = await x.render(request)
     assert response.code == 0
     await service.release_run_inputs(artifact_context)

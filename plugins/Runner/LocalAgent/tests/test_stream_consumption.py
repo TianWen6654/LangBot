@@ -93,7 +93,8 @@ async def test_fast_stream_coalesces_without_losing_text_reasoning_or_arguments(
     assert [chunk.msg_sequence for chunk in values] == [1, 2]
     assert [chunk.is_final for chunk in values] == [False, True]
     assert values[-1].content == "字" * 1000
-    assert values[-1].provider_specific_fields["reasoning_content"] == "想" * 1000
+    fields = values[-1].provider_specific_fields
+    assert fields and fields.get("reasoning_content") == "想" * 1000, "streamed snapshot lost accumulated reasoning"
     assert values[-1].tool_calls[0].function.arguments == "a" * 1000
 
 
@@ -181,3 +182,13 @@ async def test_fallback_does_not_inherit_failed_candidate_usage():
     assert [chunk.content async for chunk, _ in caller.stream()] == ["ok"]
     assert caller.get_committed_model_id() == "fallback"
     assert caller.get_usage() is None, "usage leaked across candidates"
+
+
+@pytest.mark.asyncio
+async def test_usage_on_the_first_and_only_visible_frame_is_preserved():
+    async def provider(**kwargs):
+        yield {"chunk": {"role": "assistant", "content": "done", "is_final": True}, "usage": {"total_tokens": 5}}
+
+    caller = StreamingModelCaller(SimpleNamespace(invoke_llm_stream_events=provider), ["model"], [])
+    assert [chunk.content async for chunk, _ in caller.stream()] == ["done"]
+    assert caller.get_usage() == {"total_tokens": 5}

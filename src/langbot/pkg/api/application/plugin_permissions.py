@@ -53,11 +53,24 @@ async def warn_compatibility(ap, workspace_uuid: str, plugin_id: str) -> None:
     )
 
 
+def _parse_declaration(value) -> PluginPermissions:
+    """Standalone Core can still be paired with the last SDK that accepted Parser grants."""
+    parsed = PluginPermissions.model_validate(value)
+    return parsed.model_copy(
+        update={
+            'capabilities': [cap for cap in parsed.capabilities if cap != 'knowledge.parser'],
+            'workspace_operations': [
+                op for op in parsed.workspace_operations if op not in ('knowledge.parser.list', 'knowledge.parser.*')
+            ],
+        }
+    )
+
+
 def read_declaration(manifest: dict) -> dict | None:
     spec = manifest.get('spec', {})
     if 'permissions' not in spec:
         return None
-    return PluginPermissions.model_validate(spec['permissions']).model_dump(exclude_none=True)
+    return _parse_declaration(spec['permissions']).model_dump(exclude_none=True)
 
 
 def _catalog_only(declaration: dict | None) -> bool:
@@ -75,7 +88,7 @@ def _plugin_operation(operation: Operation, *, public_only: bool) -> bool:
 def expand_declaration(ap, declaration: dict | None) -> dict:
     if declaration is None:
         return {'workspace_operations': [], 'capabilities': sorted(COMPATIBILITY_DEFAULT_GRANTS)}
-    parsed = PluginPermissions.model_validate(declaration)
+    parsed = _parse_declaration(declaration)
     app_api = getattr(ap, 'application_api', None)
     if app_api is None:
         from .api import ApplicationAPI
@@ -189,7 +202,10 @@ async def installation_context(ap, binding, *, run_id: str | None = None) -> Req
         fail('permission_denied', 'Plugin installation is not enabled')
     if setting.runtime_revision != binding.runtime_revision or setting.artifact_digest != binding.artifact_digest:
         fail('permission_denied', 'Plugin installation binding is stale')
-    grants = effective_grants(ap, setting)
+    return installation_request(ap, binding, binding.installation_uuid, effective_grants(ap, setting), run_id=run_id)
+
+
+def installation_request(ap, binding, installation_uuid, grants, *, run_id=None):
     permissions = {ap.application_api._operations[name].permission for name in grants['workspace_operations']}
     for capability in grants['capabilities']:
         permissions.update(CAPABILITY_PERMISSIONS[capability])
@@ -200,7 +216,7 @@ async def installation_context(ap, binding, *, run_id: str | None = None) -> Req
         auth_type='plugin',
         principal=PrincipalContext(
             principal_type=PrincipalType.PLUGIN,
-            installation_uuid=binding.installation_uuid,
+            installation_uuid=installation_uuid,
             run_id=run_id,
         ),
         workspace=WorkspaceContext(binding.workspace_uuid, None, None, frozenset(permissions)),

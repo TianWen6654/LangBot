@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from docx import Document
-from PyPDF2 import PdfWriter
+import pymupdf as fitz
 
 from benchmarks.sdk_stubs import install_stubs
 
@@ -194,10 +194,10 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("kb-image:", str(plugin.upserts[0]["metadata"]))
 
     async def test_ingest_distinguishes_truncated_documents_from_valid_empty_text(self):
-        writer = PdfWriter()
-        writer.add_blank_page(width=240, height=240)
-        pdf = io.BytesIO()
-        writer.write(pdf)
+        doc = fitz.open()
+        doc.new_page(width=240, height=240)
+        pdf = io.BytesIO(doc.tobytes())
+        doc.close()
         docx = io.BytesIO()
         Document().save(docx)
 
@@ -478,6 +478,30 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
         recent = (await plugin.telemetry.snapshot())["recent"]["retrieval"][0]
         self.assertEqual(recent["trace_id"], response.metadata["trace_id"])
         self.assertEqual(recent["trace_spans"], response.metadata["trace_spans"])
+
+    async def test_synthetic_rerank_distances_are_nonnegative_and_ordered(self):
+        for mode, model_key in (("llm", "rerank_llm_model_uuid"), ("rerank_model", "rerank_model_uuid")):
+            with self.subTest(mode=mode):
+                engine = LangRAG()
+                plugin = RecordingRetrievePlugin()
+                plugin.invoke_llm = AsyncMock(return_value=SimpleNamespace(content="2,0"))
+                await attach_installation_state(plugin)
+                engine.plugin = plugin
+                response = await engine.retrieve(
+                    RetrievalContext(
+                        query="candidate",
+                        knowledge_base_id="kb1",
+                        creation_settings={"embedding_model_uuid": "emb1"},
+                        retrieval_settings={"top_k": 2, "rerank": mode, model_key: "ranker"},
+                    )
+                )
+
+                first, second = response.results
+                self.assertEqual([first.id, second.id], ["chunk-2", "chunk-0"])
+                # AgenticRAG merges distances across knowledge bases before applying top_k.
+                # A negative synthetic distance would displace another base's zero-distance hit.
+                self.assertGreaterEqual(first.distance, 0.0, "negative synthetic rerank distance")
+                self.assertLess(first.distance, second.distance)
 
     async def test_retrieve_renders_context_window_into_content_text(self):
         engine = LangRAG()

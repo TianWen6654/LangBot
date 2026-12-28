@@ -175,6 +175,7 @@ class PluginConnectionHandler(handler.Handler):
                 in {
                     PluginToRuntimeAction.CALL_TOOL,
                     PluginToRuntimeAction.REQUEST_INTERACTION,
+                    PluginToRuntimeAction.READ_INPUT_ATTACHMENT,
                     PluginToRuntimeAction.READ_INPUT_ATTACHMENT_CONTENT,
                     PluginToRuntimeAction.EXPORT_BOX_FILES,
                     PluginToRuntimeAction.REGISTER_RUN_OUTPUT,
@@ -638,97 +639,58 @@ class PluginConnectionHandler(handler.Handler):
             )
             return handler.ActionResponse.success(result)
 
-        # ================= Parser Capability Handlers (Plugin -> Runtime -> Host) =================
+        async def forward_plugin_storage(
+            action: RuntimeToLangBotAction, data: dict[str, Any]
+        ) -> handler.ActionResponse:
+            # Dedicated plugin workers can outlive the Core control connection.
+            # Only a rejection before dispatch guarantees no write reached Core.
+            control = self.context.control_handler
+            if (
+                control is None
+                or getattr(control, "_closed", False)
+                or getattr(self.context, "closing", False)
+            ):
+                return handler.ActionResponse.error(
+                    "Plugin storage unavailable: Host disconnected",
+                    data={"error_code": "plugin_storage_host_disconnected"},
+                )
 
-        @self.action(PluginToRuntimeAction.LIST_PARSERS)
-        async def list_parsers(data: dict[str, Any]) -> handler.ActionResponse:
-            """Plugin requests host to list available parser plugins."""
-            result = await call_host_action(
-                PluginToRuntimeAction.LIST_PARSERS,
-                data,
-                timeout=30,
-            )
-            return handler.ActionResponse.success(result)
+            data["owner_type"] = "plugin"
+            for plugin_container in scoped_plugins():
+                if plugin_container._runtime_plugin_handler == self:
+                    data["owner"] = (
+                        f"{plugin_container.manifest.metadata.author}/{plugin_container.manifest.metadata.name}"
+                    )
+                    break
 
-        @self.action(PluginToRuntimeAction.INVOKE_PARSER)
-        async def invoke_parser(data: dict[str, Any]) -> handler.ActionResponse:
-            """Plugin requests host to invoke a parser plugin."""
-            result = await call_host_action(
-                PluginToRuntimeAction.INVOKE_PARSER,
-                data,
-                timeout=300,
-            )
+            result = await call_host_action(action, trusted_plugin_payload(data))
             return handler.ActionResponse.success(result)
 
         @self.action(PluginToRuntimeAction.SET_PLUGIN_STORAGE)
         async def set_plugin_storage(data: dict[str, Any]) -> handler.ActionResponse:
-            data["owner_type"] = "plugin"
-
-            for plugin_container in scoped_plugins():
-                if plugin_container._runtime_plugin_handler == self:
-                    data["owner"] = (
-                        f"{plugin_container.manifest.metadata.author}/{plugin_container.manifest.metadata.name}"
-                    )
-                    break
-
-            result = await call_host_action(
-                RuntimeToLangBotAction.SET_BINARY_STORAGE,
-                trusted_plugin_payload(data),
+            return await forward_plugin_storage(
+                RuntimeToLangBotAction.SET_BINARY_STORAGE, data
             )
-            return handler.ActionResponse.success(result)
 
         @self.action(PluginToRuntimeAction.GET_PLUGIN_STORAGE)
         async def get_plugin_storage(data: dict[str, Any]) -> handler.ActionResponse:
-            data["owner_type"] = "plugin"
-
-            for plugin_container in scoped_plugins():
-                if plugin_container._runtime_plugin_handler == self:
-                    data["owner"] = (
-                        f"{plugin_container.manifest.metadata.author}/{plugin_container.manifest.metadata.name}"
-                    )
-                    break
-
-            result = await call_host_action(
-                RuntimeToLangBotAction.GET_BINARY_STORAGE,
-                trusted_plugin_payload(data),
+            return await forward_plugin_storage(
+                RuntimeToLangBotAction.GET_BINARY_STORAGE, data
             )
-            return handler.ActionResponse.success(result)
 
         @self.action(PluginToRuntimeAction.GET_PLUGIN_STORAGE_KEYS)
         async def get_plugin_storage_keys(
             data: dict[str, Any],
         ) -> handler.ActionResponse:
-            data["owner_type"] = "plugin"
-
-            for plugin_container in scoped_plugins():
-                if plugin_container._runtime_plugin_handler == self:
-                    data["owner"] = (
-                        f"{plugin_container.manifest.metadata.author}/{plugin_container.manifest.metadata.name}"
-                    )
-                    break
-
-            result = await call_host_action(
-                RuntimeToLangBotAction.GET_BINARY_STORAGE_KEYS,
-                trusted_plugin_payload(data),
+            return await forward_plugin_storage(
+                RuntimeToLangBotAction.GET_BINARY_STORAGE_KEYS, data
             )
-            return handler.ActionResponse.success(result)
 
         @self.action(PluginToRuntimeAction.DELETE_PLUGIN_STORAGE)
         async def delete_plugin_storage(data: dict[str, Any]) -> handler.ActionResponse:
-            data["owner_type"] = "plugin"
-
-            for plugin_container in scoped_plugins():
-                if plugin_container._runtime_plugin_handler == self:
-                    data["owner"] = (
-                        f"{plugin_container.manifest.metadata.author}/{plugin_container.manifest.metadata.name}"
-                    )
-                    break
-
-            result = await call_host_action(
-                RuntimeToLangBotAction.DELETE_BINARY_STORAGE,
-                trusted_plugin_payload(data),
+            return await forward_plugin_storage(
+                RuntimeToLangBotAction.DELETE_BINARY_STORAGE, data
             )
-            return handler.ActionResponse.success(result)
 
         @self.action(PluginToRuntimeAction.SET_WORKSPACE_STORAGE)
         async def set_workspace_storage(data: dict[str, Any]) -> handler.ActionResponse:
@@ -1577,25 +1539,5 @@ class PluginConnectionHandler(handler.Handler):
         """Get RAG capabilities from plugin."""
         resp = await self.call_action(
             RuntimeToPluginAction.GET_RAG_CAPABILITIES, {}, timeout=10
-        )
-        return resp
-
-    # ================= Parser Methods =================
-
-    async def parse_document(
-        self, context_data: dict[str, Any], file_bytes: bytes
-    ) -> dict[str, Any]:
-        """Call plugin to parse a document.
-
-        Sends file content via chunked FILE_CHUNK transfer, then invokes
-        the PARSE_DOCUMENT action with a file_key reference.
-        """
-        file_key = await self.send_file(file_bytes, "")
-        context_data["file_key"] = file_key
-
-        resp = await self.call_action(
-            RuntimeToPluginAction.PARSE_DOCUMENT,
-            {"context": context_data},
-            timeout=300,
         )
         return resp

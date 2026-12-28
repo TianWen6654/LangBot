@@ -22,10 +22,10 @@ from .reply_stream import ReplyStreamRequest, ReplyStreamSession
 from .context_extensions import prepare_run_context, snapshot_turn_context
 from ...utils import perf
 from ...core import app
+from ...entity.persistence.agent_run import PRIVATE_ID_PREFIX
 from ...i18n import t
 from ...i18n.workspace import get_workspace_language
 from ...api.http.context import ExecutionContext
-from ...api.context import PrincipalContext, PrincipalType
 from ...persistence.dialect import PersistenceWriteTimeoutError, persistence_write_deadline
 from ...pipeline.pool import get_query_execution_context
 from .binding_resolver import AgentBindingResolver
@@ -43,6 +43,7 @@ from .execution_context import (
 )
 from .host_models import AgentBinding, AgentEventEnvelope
 from .invoker import RunnerInvoker
+from .handoff import EventHandoff
 from .interaction_manager import InteractionManager
 from .query_bridge import QueryRunBridge
 from .registry import RunnerRegistry
@@ -143,6 +144,7 @@ class AgentRunOrchestrator:
         self.invoker = RunnerInvoker(ap)
         self.interaction_manager = InteractionManager(ap)
         self.journal = AgentRunJournal(ap)
+        self.handoffs = EventHandoff(ap, self)
         self.concurrency = AgentConcurrency()
         self._session_registry = get_session_registry()
         self.session_admission = session_controls.SessionAdmission()
@@ -280,7 +282,7 @@ class AgentRunOrchestrator:
                     yield item
         finally:
             # Also covers failures before a run ID or journal exists.
-            box_run.release()
+            await box_run.finish(getattr(self.ap, 'box_service', None))
 
     async def _run_with_query(
         self, event, binding, adapter_context, execution_context, execution_query, descriptor, box_run, prepared_at
@@ -300,10 +302,10 @@ class AgentRunOrchestrator:
         object.__setattr__(execution_query, '_output_publication', publication)
         from ...box.agent_workspace import AgentWorkspaceTurn
         from ...box.managed_turn import ManagedBoxTurn
-        from ...box.runner import prepare_input_files
 
         event = event.model_copy(deep=True)
-        prepare_input_files(execution_query, event.input)
+        box_run.inputs.grant = adapter_context.get('_input_grant')
+        box_run.inputs.prepare(execution_query, event.input)
         execution_event = event
         resource_addition = await build_mcp_resource_context_addition(self.ap, execution_query)
         if resource_addition:
@@ -375,6 +377,13 @@ class AgentRunOrchestrator:
             configured = extract_knowledge_base_uuids(descriptor, binding.runner_config)
             allowed = {kb['kb_id'] for kb in resources['knowledge_bases'] if 'retrieve' in kb['operations']}
             context['context']['selected_knowledge_base_ids'] = [key for key in configured if key in allowed]
+        handoff = adapter_context.get('_handoff')
+        grant = box_run.inputs.grant
+        private = bool(handoff or (grant and grant.hold))
+        if private:
+            context['run_id'] = context['runtime']['trace_id'] = (
+                handoff[0] if handoff else PRIVATE_ID_PREFIX + uuid4().hex
+            )
         recovery = (adapter_context or {}).get('_recovery')
         if recovery:
             context['run_id'] = recovery['run_id']
@@ -438,6 +447,10 @@ class AgentRunOrchestrator:
             execution_record_id=run_id,
         )
         from .output_files import can_register_outputs
+
+        refs = [item.ref for item in event.input.attachments]
+        if len(refs) > 1 and box_run.inputs.bound_assets(execution_query, refs):
+            context['context']['available_apis']['input_attachment_batches'] = True
 
         context['context']['available_apis']['run_outputs'] = can_register_outputs(
             context.get('delivery') or {}, resources.get('tools', []), publication
@@ -508,11 +521,8 @@ class AgentRunOrchestrator:
         run_token: typing.Any = None
         # Workflow step node for this run; '' until the step scope is opened.
         node = ''
-        artifact_input_ids = getattr(execution_query, '_input_artifact_ids', frozenset())
-        artifact_run_context = dataclasses.replace(
-            execution_context,
-            trigger_principal=PrincipalContext(PrincipalType.PROCESSOR, run_id=run_id),
-        )
+        inputs_bound = False
+        artifact_run_context = execution_context.for_run(run_id)
 
         def runtime_deadline():
             remaining = self._remaining_deadline_seconds(context)
@@ -523,11 +533,7 @@ class AgentRunOrchestrator:
                 return persistence_write_deadline(time.monotonic() + _TERMINAL_WRITE_SECONDS, override=True)
             return persistence_write_deadline(runtime_deadline)
 
-        box_run.activate(run_id)
-        try:
-            trace_binding = bind_execution_trace(self.ap, run_id)
-            run_token = trace_mod.set_run(run_id)
-            perf.record('runner.prepare', prepared_at, run_id=run_id)
+        async def create_ledger():
             with journal_deadline(), perf.span('ledger.create', run_id=run_id):
                 await self.journal.create_run(
                     event=event,
@@ -535,7 +541,20 @@ class AgentRunOrchestrator:
                     descriptor=descriptor,
                     context=context,
                     authorization=run_authorization,
+                    link_run=adapter_context.get('_link_run'),
+                    handoff_token=handoff[1] if handoff else None,
                 )
+
+        # A losing claimant must never enter finalization or remove another invocation's resources.
+        box_run.activate(run_id, private_workspace=private)
+        if handoff:
+            await create_ledger()
+        try:
+            trace_binding = bind_execution_trace(self.ap, run_id)
+            run_token = trace_mod.set_run(run_id)
+            perf.record('runner.prepare', prepared_at, run_id=run_id)
+            if not handoff:
+                await create_ledger()
             # Host adapters can link the ledger even if the Runner produces no messages.
             on_run_created = (adapter_context or {}).get('_on_run_created')
             if on_run_created is not None:
@@ -604,12 +623,7 @@ class AgentRunOrchestrator:
                 runtime_context=context.get('runtime'),
                 prompt_extensions=prompt_extensions,
             )
-            if artifact_input_ids:
-                await self.ap.artifact_service.bind_run_inputs(
-                    execution_query._input_artifact_context,
-                    artifact_run_context,
-                    list(artifact_input_ids),
-                )
+            inputs_bound = await box_run.inputs.bind(self.ap, execution_query, artifact_run_context)
             with journal_deadline():
                 recovered_steering = await self._load_recoverable_steering(
                     event=event,
@@ -622,19 +636,8 @@ class AgentRunOrchestrator:
                 if restored:
                     self.ap.logger.info(f'Restored {restored} unacknowledged steering input(s) for run {run_id}')
 
-            with journal_deadline():
-                event_log_id = await self.journal.write_event_log(
-                    event=event,
-                    binding=binding,
-                    run_id=run_id,
-                    runner_id=descriptor.id,
-                )
-            if event.event_type == 'message.received' and event.conversation_id:
-                with journal_deadline(), perf.span('ledger.user_message', run_id=run_id):
-                    await self.journal.write_user_transcript(
-                        event=event,
-                        event_log_id=event_log_id,
-                    )
+            with journal_deadline(), perf.span('ledger.input', run_id=run_id):
+                await self.journal.write_input(event, run_id, descriptor.id)
 
             async def timed_runner_results():
                 agent_id = (binding.agent_id or binding.processor_id) if binding.processor_type == 'agent' else None
@@ -858,9 +861,9 @@ class AgentRunOrchestrator:
                                 raise ValueError('Files must be attached to a completed message')
                             if binding.processor_type != 'pipeline':
                                 raise ValueError('Agent files must be sent explicitly through the reply API')
-                            from ...box.runner import exported_message, outputs_for
+                            from .output_files import exported_message, locked_outputs
 
-                            async with outputs_for(execution_query).lock:
+                            async with locked_outputs(execution_query, run_id=run_id):
                                 result.attachments = await exported_message(
                                     self.ap, execution_query, file_ids, consume=True
                                 )
@@ -1002,15 +1005,15 @@ class AgentRunOrchestrator:
             execution_error = '' if execution_outcome == 'success' else (terminal_reason or execution_outcome)
         except (asyncio.CancelledError, GeneratorExit):
             if finalized is None:
-                execution_outcome = 'cancelled'
-                execution_error = 'cancelled'
+                expired = handoff and handoff[2].expired()
+                execution_outcome = execution_error = 'timeout' if expired else 'cancelled'
 
                 async def record_cancellation():
                     await self._finalize_run(
                         workspace_id=event.workspace_id,
                         run_id=run_id,
-                        status='cancelled',
-                        status_reason='consumer_cancelled',
+                        status=execution_outcome,
+                        status_reason='dispatch_timeout' if expired else 'consumer_cancelled',
                         usage=terminal_usage,
                     )
 
@@ -1096,13 +1099,13 @@ class AgentRunOrchestrator:
             cleanup_cancellation = None
             box_run.close()
             binding_box = box_run.binding
-            outputs = box_run.outputs or getattr(binding_box, 'outputs', None)
+            outputs = box_run.outputs
             if binding_box is not None and binding_box.run_id == run_id:
                 cleanup = getattr(getattr(self.ap, 'box_service', None), 'cleanup_run_files', None)
                 if callable(cleanup):
 
                     async def clean_box_files():
-                        async with binding_box.lock, binding_box.recovery_lock:
+                        async with outputs.lock, binding_box.recovery_lock:
                             await cleanup(execution_query)
 
                     cleanup_cancellation = await _await_run_cleanup(
@@ -1130,10 +1133,11 @@ class AgentRunOrchestrator:
                     f'Failed to expire transient output assets for run {run_id}',
                 )
                 cleanup_cancellation = cleanup_cancellation or expiry_cancellation
-            if artifact_input_ids:
+            if not box_run.inputs.drained.is_set() or inputs_bound:
 
                 async def release_input_files():
-                    async with box_run.inputs.lock:
+                    await box_run.inputs.drained.wait()
+                    if inputs_bound:
                         await self.ap.artifact_service.release_run_inputs(artifact_run_context)
 
                 input_cancellation = await _await_run_cleanup(
@@ -1392,14 +1396,13 @@ class AgentRunOrchestrator:
                 append_mcp_resource_context_to_event(execution_event, resource_addition)
 
         return await self._enqueue_steering(
-            event, execution_event, binding, target_run_id, descriptor.id, interaction=target_run_id in waiting
+            event, execution_event, target_run_id, descriptor.id, interaction=target_run_id in waiting
         )
 
     async def _enqueue_steering(
         self,
         event: AgentEventEnvelope,
         execution_event: AgentEventEnvelope,
-        binding: AgentBinding,
         target_run_id: str,
         runner_id: str,
         *,
@@ -1416,7 +1419,6 @@ class AgentRunOrchestrator:
         try:
             event_log_id = await self.journal.write_event_log(
                 event=event,
-                binding=binding,
                 run_id=target_run_id,
                 runner_id=runner_id,
                 metadata={
@@ -1658,33 +1660,3 @@ class AgentRunOrchestrator:
         descriptor: RunnerDescriptor,
     ) -> None:
         await self.journal.handle_state_updated_event(result_dict, event, binding, descriptor)
-
-    async def _write_event_log(
-        self,
-        event: AgentEventEnvelope,
-        binding: AgentBinding,
-        run_id: str,
-        runner_id: str,
-    ) -> str:
-        return await self.journal.write_event_log(event, binding, run_id, runner_id)
-
-    async def _write_user_transcript(
-        self,
-        event: AgentEventEnvelope,
-        event_log_id: str,
-    ) -> None:
-        await self.journal.write_user_transcript(event, event_log_id)
-
-    async def _write_assistant_transcript(
-        self,
-        result_dict: dict[str, typing.Any],
-        event: AgentEventEnvelope,
-        run_id: str,
-        runner_id: str,
-    ) -> None:
-        await self.journal.write_assistant_transcript(
-            result_dict=result_dict,
-            event=event,
-            run_id=run_id,
-            runner_id=runner_id,
-        )

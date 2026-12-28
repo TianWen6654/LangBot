@@ -3526,7 +3526,6 @@ const ptBR = {
       EventListener: 'Hook de eventos de chat',
       Command: 'Comando',
       KnowledgeEngine: 'Mecanismo de conhecimento',
-      Parser: 'Parser',
       Page: 'Página',
       Webhook: 'Webhook',
       Runner: 'Runner',
@@ -3988,7 +3987,6 @@ const ptBR = {
       EventListener: 'Hook de eventos de chat',
       Command: 'Comando',
       KnowledgeEngine: 'Mecanismo de conhecimento',
-      Parser: 'Parser',
       Page: 'Página',
       Webhook: 'Webhook',
       Runner: 'Runner',
@@ -4358,6 +4356,7 @@ const ptBR = {
       connectionError: 'Erro de conexão WebSocket',
       connectionFailed: 'Falha na conexão WebSocket',
       notConnected: 'WebSocket não conectado. Tente novamente mais tarde',
+      voiceUploadFailed: 'Falha ao enviar o áudio',
       imageUploadFailed: 'Falha ao enviar a imagem',
       reply: 'Responder',
       replyTo: 'Responder a',
@@ -4427,6 +4426,10 @@ const ptBR = {
     updateKnowledgeBaseFailed: 'Falha ao atualizar a base de conhecimento: ',
     editor: {
       insertImage: 'Inserir imagem',
+      convertAndEdit: 'Converter em Markdown e editar',
+      pasteImageHint: 'Insira uma imagem ou cole uma captura de tela',
+      pasteImageUnavailable:
+        'A área de transferência não contém dados de imagem. Copie apenas a imagem ou cole uma captura de tela.',
       imageTotalLimit:
         'Cada versão pode conter até 32 imagens totalizando no máximo 40 MiB.',
       justEdited: 'Editado agora',
@@ -4468,6 +4471,8 @@ const ptBR = {
       history: 'Histórico de versões',
       version: 'Versão {{version}}',
       restore: 'Restaurar esta versão',
+      historyRetention:
+        'Ao salvar ou restaurar, apenas as 3 versões mais recentes são mantidas, incluindo a atual.',
       historyChanged:
         'O documento foi alterado. Selecione uma versão novamente.',
       conflict:
@@ -4529,15 +4534,11 @@ const ptBR = {
       removeFile: 'Remover {{name}}',
       submitted: 'Enviado',
       batchSubmitted: 'Enviados {{count}}',
-      parserSettings: 'Opções de análise',
-      batchParser: 'Analisador para todos',
-      mixedParsers: 'Vários analisadores',
-      noCommonParser:
-        'Nenhum analisador aceita todos estes arquivos. Escolha um para cada arquivo.',
       batchProgress: 'Enviados {{done}} de {{total}}',
       emptyFile: 'Este arquivo está vazio. Escolha um arquivo com conteúdo.',
-      convertDoc:
-        'Salve o arquivo DOC como DOCX antes de enviar ou instale um parser que suporte DOC.',
+      convertDoc: 'Salve o arquivo DOC como DOCX antes de enviar.',
+      unsupportedFormat:
+        'Este formato de arquivo não é compatível com o mecanismo de conhecimento atual.',
       uploadingFile: 'Enviando arquivo...',
       fileSizeExceeded:
         'O arquivo excede o limite de 10MB. Divida-o em arquivos menores.',
@@ -4548,11 +4549,6 @@ const ptBR = {
       processing: 'Processando',
       completed: 'Concluído',
       failed: 'Falhou',
-      selectParser: 'Selecionar parser',
-      builtInParser: 'Fornecido pelo mecanismo de conhecimento',
-      noParserAvailable:
-        'Nenhum parser suporta este tipo de arquivo. Instale um plugin de parser capaz de processar este formato.',
-      installParserHint: 'Procure plugins de parser na Loja de extensões →',
       confirmUpload: 'Enviar',
       cancelUpload: 'Cancelar',
     },
@@ -4571,14 +4567,6 @@ const ptBR = {
     knowledgeEngine: 'Mecanismo de conhecimento',
     knowledgeEngineRequired: 'O mecanismo de conhecimento é obrigatório',
     selectKnowledgeEngine: 'Selecionar mecanismo de conhecimento',
-    installedParsers: 'Analisadores instalados',
-    marketplaceParsers: 'Analisadores no mercado',
-    noInstalledParsers: 'Nenhum analisador disponível. Instale um abaixo.',
-    noMarketplaceParsers: 'Não há outros analisadores disponíveis.',
-    parserInstallFailed: 'Falha ao instalar o analisador. Tente novamente.',
-    parserNotReady:
-      'O plugin foi instalado, mas o analisador ainda não está pronto.',
-    parserMismatch: 'O novo analisador não aceita {{name}}.',
     engineUnavailable:
       'O mecanismo de conhecimento {{engine}} está indisponível',
     engineRecovery:

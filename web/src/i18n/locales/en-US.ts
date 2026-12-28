@@ -3451,7 +3451,6 @@ const enUS = {
       EventListener: 'Chat Event Hook',
       Command: 'Command',
       KnowledgeEngine: 'Knowledge Engine',
-      Parser: 'Parser',
       Page: 'Page',
       Webhook: 'Webhook',
       Runner: 'Runner',
@@ -3910,7 +3909,6 @@ const enUS = {
       EventListener: 'Chat Event Hook',
       Command: 'Command',
       KnowledgeEngine: 'Knowledge Engine',
-      Parser: 'Parser',
       Page: 'Page',
       Webhook: 'Webhook',
       Runner: 'Runner',
@@ -4278,6 +4276,7 @@ const enUS = {
       connectionError: 'WebSocket connection error',
       connectionFailed: 'WebSocket connection failed',
       notConnected: 'WebSocket not connected, please try again later',
+      voiceUploadFailed: 'Voice upload failed',
       imageUploadFailed: 'Image upload failed',
       reply: 'Reply',
       replyTo: 'Reply to',
@@ -4344,6 +4343,10 @@ const enUS = {
     updateKnowledgeBaseFailed: 'Knowledge base update failed: ',
     editor: {
       insertImage: 'Insert image',
+      convertAndEdit: 'Convert to Markdown and edit',
+      pasteImageHint: 'Insert image or paste a screenshot',
+      pasteImageUnavailable:
+        'Clipboard has no image file. Copy the image itself or paste a screenshot.',
       imageTotalLimit:
         'Each version can contain up to 32 images totalling at most 40 MiB.',
       justEdited: 'Just edited',
@@ -4385,6 +4388,8 @@ const enUS = {
       history: 'Version history',
       version: 'Version {{version}}',
       restore: 'Restore this version',
+      historyRetention:
+        'Saving or restoring keeps only the latest 3 versions, including the current one.',
       historyChanged: 'The document has changed. Select a version again.',
       conflict:
         'A newer version was saved. Your draft is still here. Copy your changes before canceling and reopening the latest version.',
@@ -4443,15 +4448,11 @@ const enUS = {
       removeFile: 'Remove {{name}}',
       submitted: 'Submitted',
       batchSubmitted: 'Submitted {{count}}',
-      parserSettings: 'Parser settings',
-      batchParser: 'Parser for all files',
-      mixedParsers: 'Mixed parsers',
-      noCommonParser:
-        'No parser supports all these files. Choose a parser for each file.',
       batchProgress: '{{done}} of {{total}} submitted',
       emptyFile: 'This file is empty. Choose a file with content.',
-      convertDoc:
-        'Save the DOC file as DOCX before uploading, or install a parser that supports DOC.',
+      convertDoc: 'Save the DOC file as DOCX before uploading.',
+      unsupportedFormat:
+        'This file format is not supported by the current knowledge engine.',
       uploadingFile: 'Uploading file...',
       fileSizeExceeded:
         'File size exceeds 10MB limit. Please split into smaller files.',
@@ -4462,11 +4463,6 @@ const enUS = {
       processing: 'Processing',
       completed: 'Completed',
       failed: 'Failed',
-      selectParser: 'Select Parser',
-      builtInParser: 'Provided by Knowledge engine',
-      noParserAvailable:
-        'No parser supports this file type. Please install a parser plugin that can handle this format.',
-      installParserHint: 'Browse parser plugins in Extension Market →',
       confirmUpload: 'Upload',
       cancelUpload: 'Cancel',
     },
@@ -4485,13 +4481,6 @@ const enUS = {
     knowledgeEngine: 'Knowledge Engine',
     knowledgeEngineRequired: 'Knowledge engine is required',
     selectKnowledgeEngine: 'Select Knowledge Engine',
-    installedParsers: 'Installed parsers',
-    marketplaceParsers: 'Parsers in Marketplace',
-    noInstalledParsers: 'No parsers available. Install one below.',
-    noMarketplaceParsers: 'No other parsers available.',
-    parserInstallFailed: 'Could not install the parser. Try again.',
-    parserNotReady: 'The plugin is installed, but its parser is not ready yet.',
-    parserMismatch: 'The new parser does not support {{name}}.',
     engineUnavailable: 'Knowledge engine {{engine}} is unavailable',
     engineRecovery:
       'Install or enable the plugin in this workspace, then refresh. Uploads, document editing and search are unavailable until then.',

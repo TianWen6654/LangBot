@@ -8,13 +8,14 @@ import hashlib
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Literal
 
 import pydantic
 
 from langbot_plugin.box.async_utils import await_shielded_deferred_cancel
-from langbot_plugin.box.client import BoxRuntimeClient, FileRequest
+from langbot_plugin.box.client import Batch, BoxRuntimeClient, FileRequest
+from langbot_plugin.box.protocol import MAX_BATCH_BYTES, MAX_BATCH_FILE_BYTES, MAX_BATCH_FILES
 from langbot_plugin.entities.io.context import ActionContext
 from .admission import SandboxAdmissionController
 from .backend_policy import BackendPolicy
@@ -22,7 +23,6 @@ from .billing import SandboxBilling
 from ..cloud.box_policy import cloud_box_policy
 from .compat import negotiated
 from .config import get_box_config
-from . import transfers
 from .artifacts import BoxArtifactCoordinator
 from .binding import BoxRunGuard, execution_context_for, run_context
 from .binding_recovery import BoxBindingRecoveryCoordinator
@@ -63,7 +63,6 @@ from .managed_turn import ManagedBoxTurn, turn_lease_options
 _INT_ADAPTER = pydantic.TypeAdapter(int)
 _UTC = _dt.timezone.utc
 _MAX_RECENT_ERRORS = 50
-_MIB = 1024 * 1024
 
 if TYPE_CHECKING:
     from langbot_plugin.box.models import E2BConnectionConfig
@@ -90,11 +89,6 @@ def _artifacts_for(box: BoxService) -> BoxArtifactCoordinator:
 def _recovery_for(box: BoxService) -> BoxBindingRecoveryCoordinator:
     coordinator = getattr(box, '_recovery', None)
     return coordinator if isinstance(coordinator, BoxBindingRecoveryCoordinator) else BoxBindingRecoveryCoordinator(box)
-
-
-def _transfers_for(box: BoxService) -> BoxTransferCoordinator:
-    coordinator = getattr(box, '_transfers', None)
-    return coordinator if isinstance(coordinator, BoxTransferCoordinator) else BoxTransferCoordinator(box)
 
 
 def _policy_for(box: BoxService) -> BoxPolicyManager:
@@ -410,7 +404,7 @@ class BoxService:
         prepare_artifacts: bool = True,
         allow_timeout_recovery: bool = True,
         expected_session_generation: str | None = None,
-        file_request: FileRequest | None = None,
+        file_request: FileRequest | Batch | None = None,
     ) -> BoxExecutionResult | BoxFileOperationResult:
         """Execute within the bound Workspace and preserve the raw result for file transfers."""
         timing_started = time.perf_counter()
@@ -418,11 +412,7 @@ class BoxService:
         binding = guard.binding
         if spec_payload.get('session_id') not in (None, '', guard.session_id):
             raise BoxValidationError('session_id must match the bound Box')
-        if (
-            allow_timeout_recovery
-            and (binding.timed_out_reset or binding.pending_inputs)
-            and binding.session_generation is not None
-        ):
+        if allow_timeout_recovery and binding.needs_recovery:
             await self._recover_timed_out_binding(query, binding)
             guard.check()
         if not self._available:
@@ -599,7 +589,7 @@ class BoxService:
 
     def resolve_box_session_id(self, query: pipeline_query.Query) -> str:
         """Use the Box explicitly bound by the current Runner invocation."""
-        from .runner import binding_for
+        from .binding import binding_for
 
         return binding_for(query).session_id
 
@@ -643,28 +633,15 @@ class BoxService:
     async def _cleanup_ephemeral_session(
         self,
         session_id: str,
-        action_context: ActionContext,
+        cleanup: Coroutine,
         *,
-        expected_generation: str | None = None,
         timeout_sec: float = 15.0,
         require_confirmation: bool = False,
-    ) -> asyncio.CancelledError | None:
-        async def cleanup() -> None:
-            if expected_generation is not None:
-                if not negotiated(self.client, 'conditional_session_delete', 'delete_session_generation'):
-                    # A GET followed by an unconditional DELETE races a replacement.
-                    # Legacy sessions keep their normal idle expiry.
-                    self.ap.logger.warning('Workflow Box cleanup deferred: Runtime lacks conditional session deletion')
-                    return
-                await self.client.delete_session_generation(
-                    session_id, expected_generation, action_context=action_context
-                )
-                return
-            await self.client.delete_session(session_id, action_context=action_context)
-
+    ) -> None:
+        """Bound the complete operation, including validation, and defer caller cancellation."""
         deferred_cancel: asyncio.CancelledError | None = None
         deadline = asyncio.get_running_loop().time() + timeout_sec
-        task = asyncio.create_task(cleanup())
+        task = asyncio.create_task(cleanup)
         try:
             while not task.done():
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -680,31 +657,34 @@ class BoxService:
                 raise RuntimeError('ephemeral session cleanup task was cancelled')
             task.result()
         except BoxSessionNotFoundError:
-            return deferred_cancel
+            pass
         except Exception as exc:
             logger = getattr(self.ap, 'logger', None)
             if logger is not None:
                 logger.warning(f'Failed to clean up ephemeral Box session {session_id}: {type(exc).__name__}')
             if require_confirmation and deferred_cancel is None:
                 raise BoxError('Box session cleanup was not confirmed') from None
-        return deferred_cancel
+        if deferred_cancel is not None:
+            raise deferred_cancel
 
-    async def release_workflow_sandbox(self, context: TenantContext, shared_sandbox: SharedSandbox) -> None:
+    async def release_ephemeral_sandbox(self, context: TenantContext, shared_sandbox: SharedSandbox) -> None:
         """Release only a run's own temporary session. Scheduled groups survive the run."""
-        if not shared_sandbox.scope.startswith('workflow-') or shared_sandbox.receipt is None:
+        if shared_sandbox.receipt is None or shared_sandbox.owner == 'external':
             return
         shared_sandbox.require_workspace(require_workspace_uuid(context))
         session_id, generation = shared_sandbox.receipt
-        try:
-            execution_context = await self._validated_execution_context(context)
-        except Exception as exc:
-            self.ap.logger.warning(f'Failed to validate workflow Box cleanup: {type(exc).__name__}')
-            return
-        deferred_cancel = await self._cleanup_ephemeral_session(
-            session_id, self.action_context(execution_context), expected_generation=generation
-        )
-        if deferred_cancel is not None:
-            raise deferred_cancel
+
+        async def cleanup() -> None:
+            execution = await self._validated_execution_context(context)
+            if not negotiated(self.client, 'conditional_session_delete', 'delete_session_generation'):
+                # A GET followed by an unconditional DELETE races a replacement.
+                self.ap.logger.warning('Temporary Box cleanup deferred: Runtime lacks conditional session deletion')
+                return
+            await self.client.delete_session_generation(
+                session_id, generation, action_context=self.action_context(execution)
+            )
+
+        await self._cleanup_ephemeral_session(session_id, cleanup())
 
     async def execute_in_context(
         self,
@@ -799,11 +779,11 @@ class BoxService:
             if managed_turn is not None:
                 await await_shielded_deferred_cancel(managed_turn.finish(self.client))
             if ephemeral and not self._cloud_managed:
-                deferred_cancel = await self._cleanup_ephemeral_session(
-                    spec.session_id, action_context, require_confirmation=require_cleanup
+                await self._cleanup_ephemeral_session(
+                    spec.session_id,
+                    self.client.delete_session(spec.session_id, action_context=action_context),
+                    require_confirmation=require_cleanup,
                 )
-                if deferred_cancel is not None:
-                    raise deferred_cancel
         try:
             await self._validated_execution_context(execution_context)
         except Exception as exc:
@@ -821,79 +801,22 @@ class BoxService:
 
     INBOX_MOUNT_DIR = '/workspace/inbox'
     OUTBOX_MOUNT_DIR = '/workspace/outbox'
-    # Hard cap on a single attachment. The HTTP upload endpoints already cap
-    # uploads at 10MiB; keep parity.
-    ATTACHMENT_MAX_BYTES = transfers.ATTACHMENT_MAX_BYTES
-    ATTACHMENT_MAX_FILES = transfers.ATTACHMENT_MAX_FILES
-    ATTACHMENT_MAX_TOTAL_BYTES = transfers.ATTACHMENT_MAX_TOTAL_BYTES
-
-    @staticmethod
-    def _sanitize_attachment_name(name: str, fallback: str) -> str:
-        return BoxTransferCoordinator.sanitize_attachment_name(name, fallback)
-
-    @classmethod
-    async def _component_to_bytes(cls, component, adapter=None) -> tuple[bytes, str] | None:
-        return await BoxTransferCoordinator.component_to_bytes(component, adapter, max_bytes=cls.ATTACHMENT_MAX_BYTES)
-
-    async def _execute_file_script(
-        self,
-        query,
-        script,
-        *,
-        prepare_artifacts: bool = True,
-        allow_timeout_recovery: bool = True,
-        expected_session_generation: str | None = None,
-    ):
-        return await _transfers_for(self).execute_file_script(
-            query,
-            script,
-            prepare_artifacts=prepare_artifacts,
-            allow_timeout_recovery=allow_timeout_recovery,
-            expected_session_generation=expected_session_generation,
-        )
-
-    async def _cleanup_network_script(self, query, script, subject, *, expected_session_generation: str | None = None):
-        return await _transfers_for(self).cleanup_network_script(
-            query, script, subject, expected_session_generation=expected_session_generation
-        )
-
-    async def _file_metadata(
-        self,
-        query,
-        script,
-        paths=None,
-        *,
-        allow_timeout_recovery: bool = True,
-        expected_session_generation: str | None = None,
-    ):
-        return await _transfers_for(self).file_metadata(
-            query,
-            script,
-            paths,
-            allow_timeout_recovery=allow_timeout_recovery,
-            expected_session_generation=expected_session_generation,
-        )
-
-    async def _read_selected_files_network(self, query, paths):
-        return await _transfers_for(self).read_selected_files_network(query, paths)
+    # Use the SDK batch ceilings by default. Core may apply narrower policy.
+    ATTACHMENT_MAX_BYTES = MAX_BATCH_FILE_BYTES
+    ATTACHMENT_MAX_FILES = MAX_BATCH_FILES
+    ATTACHMENT_MAX_TOTAL_BYTES = MAX_BATCH_BYTES
 
     async def export_skill_draft(self, query, sandbox_path: str) -> bytes:
-        return await _transfers_for(self).export_skill_draft(query, sandbox_path)
+        return await self._transfers.export_skill_draft(query, sandbox_path)
 
-    async def materialize_inbound_attachments(
-        self, query: pipeline_query.Query, *, attachment: tuple[str, object] | None = None
-    ) -> list[dict]:
-        return await _transfers_for(self).materialize_inbound_attachments(query, attachment=attachment)
+    async def materialize_inbound_attachment(self, query: pipeline_query.Query, ref: str, component) -> dict | None:
+        return await self._transfers.materialize_inbound_attachment(query, ref, component)
 
     async def collect_selected_files(self, query, paths):
-        return await _transfers_for(self).collect_selected_files(query, paths)
+        return await self._transfers.collect_selected_files(query, paths)
 
     async def clear_selected_files(self, query, items):
-        return await _transfers_for(self).clear_selected_files(query, items)
-
-    @staticmethod
-    def _classify_outbound_entries(entries: list[dict], *, include_source_path: bool = False) -> list[dict]:
-        return BoxTransferCoordinator.classify_outbound_entries(entries, include_source_path=include_source_path)
+        return await self._transfers.clear_selected_files(query, items)
 
     async def shutdown(self):
         return await _connection_for(self).shutdown()

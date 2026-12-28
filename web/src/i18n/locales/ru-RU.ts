@@ -3488,7 +3488,6 @@ const ruRU = {
       EventListener: 'Хук событий чата',
       Command: 'Команда',
       KnowledgeEngine: 'Движок знаний',
-      Parser: 'Парсер',
       Page: 'Страница',
       Webhook: 'Webhook',
       Runner: 'Исполнитель',
@@ -3946,7 +3945,6 @@ const ruRU = {
       EventListener: 'Хук событий чата',
       Command: 'Команда',
       KnowledgeEngine: 'Движок знаний',
-      Parser: 'Парсер',
       Page: 'Страница',
       Webhook: 'Webhook',
       Runner: 'Исполнитель',
@@ -4314,6 +4312,7 @@ const ruRU = {
       connectionError: 'Ошибка подключения WebSocket',
       connectionFailed: 'Ошибка подключения WebSocket',
       notConnected: 'WebSocket не подключён, повторите попытку позже',
+      voiceUploadFailed: 'Ошибка загрузки голосового сообщения',
       imageUploadFailed: 'Ошибка загрузки изображения',
       reply: 'Ответить',
       replyTo: 'Ответ на',
@@ -4380,6 +4379,10 @@ const ruRU = {
     updateKnowledgeBaseFailed: 'Ошибка обновления базы знаний: ',
     editor: {
       insertImage: 'Вставить изображение',
+      convertAndEdit: 'Преобразовать в Markdown и редактировать',
+      pasteImageHint: 'Вставьте изображение или скриншот из буфера обмена',
+      pasteImageUnavailable:
+        'В буфере обмена нет данных изображения. Скопируйте само изображение или вставьте скриншот.',
       imageTotalLimit:
         'В каждой версии допускается до 32 изображений общим размером до 40 МиБ.',
       justEdited: 'Изменено только что',
@@ -4420,6 +4423,8 @@ const ruRU = {
       history: 'История версий',
       version: 'Версия {{version}}',
       restore: 'Восстановить эту версию',
+      historyRetention:
+        'После сохранения или восстановления остаются только 3 последние версии, включая текущую.',
       historyChanged: 'Документ изменился. Выберите версию ещё раз.',
       conflict:
         'Сохранена новая версия. Скопируйте свои изменения, затем отмените редактирование и откройте последнюю версию.',
@@ -4478,15 +4483,11 @@ const ruRU = {
       removeFile: 'Убрать {{name}}',
       submitted: 'Отправлено',
       batchSubmitted: 'Отправлено {{count}}',
-      parserSettings: 'Настройки разбора',
-      batchParser: 'Парсер для всех файлов',
-      mixedParsers: 'Разные парсеры',
-      noCommonParser:
-        'Нет парсера, который поддерживает все эти файлы. Выберите парсер для каждого файла.',
       batchProgress: 'Отправлено {{done}} из {{total}}',
       emptyFile: 'Файл пуст. Выберите файл с содержимым.',
-      convertDoc:
-        'Сохраните файл DOC в формате DOCX перед загрузкой или установите парсер с поддержкой DOC.',
+      convertDoc: 'Перед загрузкой сохраните файл DOC в формате DOCX.',
+      unsupportedFormat:
+        'Этот формат файла не поддерживается текущим движком знаний.',
       uploadingFile: 'Загрузка файла...',
       fileSizeExceeded:
         'Размер файла превышает 10 МБ. Разделите на файлы меньшего размера.',
@@ -4497,11 +4498,6 @@ const ruRU = {
       processing: 'Обработка',
       completed: 'Завершено',
       failed: 'Ошибка',
-      selectParser: 'Выберите парсер',
-      builtInParser: 'Предоставлено движком знаний',
-      noParserAvailable:
-        'Нет парсера, поддерживающего этот тип файла. Установите плагин-парсер для этого формата.',
-      installParserHint: 'Найти плагины-парсеры в маркетплейсе →',
       confirmUpload: 'Загрузить',
       cancelUpload: 'Отмена',
     },
@@ -4520,14 +4516,6 @@ const ruRU = {
     knowledgeEngine: 'Движок знаний',
     knowledgeEngineRequired: 'Движок знаний обязателен',
     selectKnowledgeEngine: 'Выберите движок знаний',
-    installedParsers: 'Установленные парсеры',
-    marketplaceParsers: 'Парсеры в магазине',
-    noInstalledParsers:
-      'Нет доступных парсеров. Установите один из списка ниже.',
-    noMarketplaceParsers: 'Других парсеров нет.',
-    parserInstallFailed: 'Не удалось установить парсер. Повторите попытку.',
-    parserNotReady: 'Плагин установлен, но его парсер ещё не готов.',
-    parserMismatch: 'Новый парсер не поддерживает {{name}}.',
     engineUnavailable: 'Движок базы знаний {{engine}} недоступен',
     engineRecovery:
       'Установите или включите плагин в этом рабочем пространстве и обновите страницу. До этого загрузка, редактирование документов и поиск недоступны.',

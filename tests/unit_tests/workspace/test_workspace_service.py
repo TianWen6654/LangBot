@@ -5,7 +5,7 @@ import contextlib
 import threading
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import sqlalchemy
@@ -338,29 +338,37 @@ async def pending_read(workspace_test_context):
     entering, allow_read = asyncio.Event(), asyncio.Event()
     finishing, allow_exit = asyncio.Event(), asyncio.Event()
 
-    class Manager:
+    class Manager(PersistenceManager):
         reads = 0
         exit_error = None
 
-        def can_group_workspace_reads(self, workspace_uuid):
-            return True
-
         @contextlib.asynccontextmanager
-        async def tenant_uow(self, workspace_uuid):
+        async def _oss_read_transaction(self):
             self.reads += 1
             first = self.reads == 1
             if first:
                 entering.set()
                 await allow_read.wait()
             async with sessions.begin() as session:
-                yield SimpleNamespace(session=session)
+                yield session
             if first:
                 finishing.set()
                 await allow_exit.wait()
                 if self.exit_error is not None:
                     raise self.exit_error
 
-    service.ap.persistence_mgr = manager = Manager()
+        @contextlib.asynccontextmanager
+        async def tenant_uow(self, workspace_uuid):
+            async with self._oss_read_transaction() as session:
+                yield SimpleNamespace(session=session)
+
+    service.ap.persistence_mgr = manager = Manager(service.ap)
+    engine = Mock()
+    engine.sync_engine.dialect.default_isolation_level = 'READ COMMITTED'
+    engine.sync_engine.get_execution_options.return_value = {}
+    manager.db = SimpleNamespace(name='postgresql', get_engine=lambda: engine)
+    manager._oss_scope_engine = engine
+    manager._oss_workspace_uuid = workspace.uuid
     tasks = []
 
     def read(generation=1):
@@ -385,15 +393,17 @@ async def pending_read(workspace_test_context):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        assert not service._pending_bindings
+        assert not manager._pending_workspace_reads
 
 
 async def test_binding_shares_only_before_the_select(pending_read):
     p = pending_read
     follower = p.read()
-    with pytest.raises(WorkspaceGenerationMismatchError):
-        await p.read(2)
-    assert p.manager.reads == 2
+    # A shared snapshot can serve different generations, but each caller
+    # must still validate its own generation after the transaction exits.
+    stale = p.read(2)
+    await asyncio.sleep(0)
+    assert p.manager.reads == 1
     p.allow_read.set()
     await asyncio.wait_for(p.finishing.wait(), 5)
     async with p.sessions.begin() as session:
@@ -401,10 +411,12 @@ async def test_binding_shares_only_before_the_select(pending_read):
         state.write_fenced = True
     with pytest.raises(WorkspaceExecutionUnavailableError):
         await p.read()
-    assert not follower.done()
+    assert not follower.done() and not stale.done()
     p.allow_exit.set()
     assert await follower == await p.leader
-    assert p.manager.reads == 3
+    with pytest.raises(WorkspaceGenerationMismatchError):
+        await stale
+    assert p.manager.reads == 2
 
 
 @pytest.mark.parametrize('cancel_leader', [False, True])
@@ -703,3 +715,20 @@ async def test_startup_binding_snapshot_avoids_repeated_discovery():
     service.release_startup_execution_bindings()
     assert await service.list_active_execution_bindings() == [binding]
     assert service._discover_active_execution_bindings.await_count == 2
+
+
+async def test_active_workspace_uuids_are_listed_without_validating_each_tenant():
+    result = Mock()
+    result.scalars.return_value.all.return_value = ['ws-a', 'ws-b']
+    service = WorkspaceService(
+        SimpleNamespace(persistence_mgr=SimpleNamespace(execute_async=AsyncMock(return_value=result))),
+        policy=CloudWorkspacePolicy(),
+        instance_uuid='instance-service-test',
+    )
+    service._require_directory_projection = Mock()
+    service.get_execution_binding = AsyncMock()
+
+    assert await service.list_active_execution_workspace_uuids() == ['ws-a', 'ws-b']
+
+    service._require_directory_projection.assert_called_once()
+    service.get_execution_binding.assert_not_awaited()

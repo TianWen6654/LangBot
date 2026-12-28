@@ -22,11 +22,10 @@ from langbot.pkg.api.http.controller.groups.knowledge.base import KnowledgeBaseR
 from langbot.pkg.api.http.service.knowledge import KnowledgeService
 from langbot.pkg.api.http.service.knowledge_documents import DocumentConflict, DocumentIndexError
 from langbot.pkg.entity.persistence.rag import File, KnowledgeBase, KnowledgeFileVersion
-from langbot.pkg.rag.knowledge.kbmgr import RAGManager, RuntimeKnowledgeBase
+from langbot.pkg.rag.knowledge.kbmgr import RAGManager
 from langbot.pkg.rag.knowledge.settings import LANGRAG_PLUGIN_ID
 from langbot.pkg.rag.service.runtime import RAGRuntimeService
 from tests.integration.storage.test_artifacts import artifact_replicas, persistence_case, replicas  # noqa: F401
-from tests.integration.storage.test_knowledge_artifacts import rows, setup
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -57,7 +56,7 @@ async def documents(artifact_replicas):  # noqa: F811
         stage_markdown_index=AsyncMock(side_effect=lambda *_: str(uuid4())),
         discard_markdown_index=AsyncMock(),
         publish_markdown_index=AsyncMock(),
-        parse_original_markdown=AsyncMock(return_value='# Original\n'),
+        parse_original_markdown=AsyncMock(return_value=('# Original\n', set())),
     )
     ap.rag_mgr = SimpleNamespace(get_knowledge_base_by_uuid=AsyncMock(return_value=runtime))
     ap.knowledge_service = KnowledgeService(ap)
@@ -104,61 +103,6 @@ async def test_delete_failed_langrag_upload_without_plugin(documents, mode):
         )
     else:
         d.ap.vector_db_mgr.delete_by_file_id.assert_not_awaited()
-
-
-@pytest.mark.parametrize('cancel_waiter', [False, True])
-async def test_large_parser_waits_with_only_its_artifact_binding(documents, artifact_replicas, cancel_waiter):  # noqa: F811
-    d = documents
-    runtime, tasks, execution = await setup(artifact_replicas, kb_id=d.kb_id)
-    runtime.knowledge_base_entity.knowledge_engine_plugin_id = LANGRAG_PLUGIN_ID
-    runtime.knowledge_base_entity.retrieval_mode = 'full_text'
-    d.ap.rag_runtime_service = RAGRuntimeService(d.ap)
-    reloaded = RuntimeKnowledgeBase(d.ap, runtime.knowledge_base_entity, execution)
-    reloaded._read_artifact_file = AsyncMock(wraps=reloaded._read_artifact_file)
-    first, waiting, resume = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    reserve = reloaded._reserve_langrag_input
-
-    async def reserve_second():
-        waiting.set()
-        return await reserve()
-
-    async def ingest(_, payload):
-        if not first.is_set():
-            first.set()
-            await resume.wait()
-        return {'status': 'completed', 'document_id': payload['file_object']['metadata']['document_id']}
-
-    reloaded._reserve_langrag_input = reserve_second
-    d.ap.plugin_connector.call_parser = AsyncMock(return_value={'text': '# Parsed'})
-    d.ap.plugin_connector.call_rag_ingest.side_effect = ingest
-    artifact = await d.ap.artifact_service.create(d.context, 'source.txt', b'x' * (512 * 1024), 'text/plain')
-    try:
-        await runtime.store_artifact(d.context, artifact['id'], 'author/parser')
-        await asyncio.wait_for(first.wait(), 5)
-        await reloaded.store_artifact(d.context, artifact['id'], 'author/parser')
-        await asyncio.wait_for(waiting.wait(), 5)
-        reloaded._read_artifact_file.assert_not_awaited()
-        assert [file.status for file in await rows(runtime)] == ['processing', 'processing']
-        if cancel_waiter:
-            tasks[1].cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await tasks[1]
-        resume.set()
-        await asyncio.wait_for(tasks[0], 5)
-        if not cancel_waiter:
-            await asyncio.wait_for(tasks[1], 5)
-        assert reloaded._read_artifact_file.await_count == (0 if cancel_waiter else 1)
-        files = await rows(runtime)
-        assert sorted(file.status for file in files) == ['completed', 'interrupted' if cancel_waiter else 'completed']
-        for file in files:
-            if file.status == 'completed':
-                doc = await d.ap.knowledge_service.read_document(d.context, d.kb_id, file.uuid)
-                assert doc['markdown'] == '# Parsed'
-            else:
-                assert file.artifact_id == artifact['id']
-    finally:
-        resume.set()
-        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def test_version_contract_permissions_and_cascade(documents):
@@ -222,12 +166,77 @@ async def test_version_contract_permissions_and_cascade(documents):
     old = await d.client.get(path + '/versions/2', headers=d.headers)
     assert (await old.get_json())['data']['markdown'] == '# New\n'
     assert (await d.client.get(path + '/versions/100', headers=d.headers)).status_code == 404
+    fourth = await d.client.put(path + '/document', headers=d.headers, json={'expected_version': 3, 'markdown': 'four'})
+    assert (await fourth.get_json())['data']['version'] == 4
+    missing = await d.client.get(path + '/versions/1', headers=d.headers)
+    assert missing.status_code == 404 and (await missing.get_json())['code'] == 'resource_not_found'
+    for expected, status in [(3, 409), (4, 404)]:
+        rejected = await d.client.post(
+            path + '/versions/1/restore', headers=d.headers, json={'expected_version': expected}
+        )
+        assert rejected.status_code == status
+    # Restoring the oldest retained version must copy it before evicting it.
+    restored = await d.client.post(path + '/versions/2/restore', headers=d.headers, json={'expected_version': 4})
+    result = (await restored.get_json())['data']
+    assert result['version'] == 5 and result['markdown'] == '# New\n'
+    versions = await d.client.get(path + '/versions', headers=d.headers)
+    assert [v['version'] for v in (await versions.get_json())['data']['versions']] == [5, 4, 3]
+    assert (await d.client.get(path + '/versions/2', headers=d.headers)).status_code == 404
     await d.ap.persistence_mgr.execute_async(sa.delete(KnowledgeBase).where(KnowledgeBase.uuid == d.kb_id))
     assert not (
         await d.ap.persistence_mgr.execute_async(
             sa.select(KnowledgeFileVersion.version).where(KnowledgeFileVersion.file_id == file_id)
         )
     ).all()
+
+
+@pytest.mark.parametrize('restore', [False, True])
+async def test_legacy_history_pruned_only_on_successful_publication(documents, restore):
+    d = documents
+    db = d.ap.persistence_mgr
+    doc = await d.ap.knowledge_service.create_document(d.context, d.kb_id, 'legacy', 'one')
+    file_id = doc['file_id']
+    path = d.url + '/files/' + file_id
+    # Seed the shape actually left by earlier releases, bypassing the new write limit.
+    async with db.tenant_uow(d.context.workspace_uuid) as uow:
+        for number in range(2, 6):
+            await uow.execute(
+                sa.insert(KnowledgeFileVersion).values(
+                    workspace_uuid=d.context.workspace_uuid, file_id=file_id, version=number, markdown=str(number)
+                )
+            )
+        await uow.execute(sa.update(File).where(File.uuid == file_id).values(document_version=5))
+
+    async def check_history(expected):
+        response = await d.client.get(path + '/versions', headers=d.headers)
+        assert [v['version'] for v in (await response.get_json())['data']['versions']] == expected
+        stored = await db.execute_async(
+            sa.select(KnowledgeFileVersion.version)
+            .where(KnowledgeFileVersion.file_id == file_id)
+            .order_by(KnowledgeFileVersion.version.desc())
+        )
+        assert list(stored.scalars()) == expected
+        current = await d.client.get(path + '/document', headers=d.headers)
+        assert (await current.get_json())['data']['version'] == expected[0]
+
+    async def write():
+        if restore:
+            return await d.client.post(path + '/versions/1/restore', headers=d.headers, json={'expected_version': 5})
+        return await d.client.put(
+            path + '/document', headers=d.headers, json={'expected_version': 5, 'markdown': 'six'}
+        )
+
+    await check_history([5, 4, 3, 2, 1])
+    d.runtime.publish_markdown_index.side_effect = RuntimeError('fail publication')
+    failed = await write()
+    assert failed.status_code == 502 and (await failed.get_json())['code'] == 'knowledge_document_index_failed'
+    await check_history([5, 4, 3, 2, 1])
+    d.runtime.publish_markdown_index.side_effect = None
+    result = (await (await write()).get_json())['data']
+    assert result['version'] == 6 and result['markdown'] == ('one' if restore else 'six')
+    retry = await write()
+    assert retry.status_code == 409 and (await retry.get_json())['code'] == 'knowledge_document_conflict'
+    await check_history([6, 5, 4])
 
 
 def _png():
@@ -342,6 +351,10 @@ async def test_failed_and_concurrent_edit_never_overwrite_a_published_revision(d
         await service.save_document(*key, 1, 'discard me')
     assert await service.read_document(*key) == doc
     d.runtime.discard_markdown_index.assert_awaited_once()
+    d.runtime.publish_markdown_index.side_effect = None
+    await service.save_document(*key, 1, 'second')
+    await service.save_document(*key, 2, 'third')
+    d.runtime.discard_markdown_index.reset_mock()
 
     entered, release = asyncio.Event(), asyncio.Event()
     calls = 0
@@ -354,9 +367,8 @@ async def test_failed_and_concurrent_edit_never_overwrite_a_published_revision(d
         await release.wait()
         return str(uuid4())
 
-    d.runtime.publish_markdown_index.side_effect = None
     d.runtime.stage_markdown_index.side_effect = stage
-    writers = [asyncio.create_task(service.save_document(*key, 1, text)) for text in ('A', 'B')]
+    writers = [asyncio.create_task(service.save_document(*key, 3, text)) for text in ('A', 'B')]
     await asyncio.wait_for(entered.wait(), 5)
     release.set()
     results = await asyncio.gather(*writers, return_exceptions=True)
@@ -365,11 +377,10 @@ async def test_failed_and_concurrent_edit_never_overwrite_a_published_revision(d
     assert await service.read_document(*key) == winner
     d.runtime.publish_markdown_index.side_effect = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
-        await service.save_document(*key, 2, 'cancel')
+        await service.save_document(*key, 4, 'cancel')
     assert await service.read_document(*key) == winner
-    assert (
-        d.runtime.discard_markdown_index.await_count == 4
-    )  # failed publication, winner's old index, loser, cancellation
+    assert [v['version'] for v in (await service.list_document_versions(*key))['versions']] == [4, 3, 2]
+    assert d.runtime.discard_markdown_index.await_count == 3  # winner's old index, loser, cancellation
 
 
 async def test_original_backed_document_preserves_first_snapshot(documents):

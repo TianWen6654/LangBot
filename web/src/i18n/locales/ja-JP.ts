@@ -3467,7 +3467,6 @@ const jaJP = {
       EventListener: 'チャットイベントフック',
       Command: 'コマンド',
       KnowledgeEngine: '知識エンジン',
-      Parser: 'パーサー',
       Page: 'ページ',
       Webhook: 'Webhook',
       Runner: 'ランナー',
@@ -3930,7 +3929,6 @@ const jaJP = {
       EventListener: 'チャットイベントフック',
       Command: 'コマンド',
       KnowledgeEngine: '知識エンジン',
-      Parser: 'パーサー',
       Page: 'ページ',
       Webhook: 'Webhook',
       Runner: 'ランナー',
@@ -4297,6 +4295,7 @@ const jaJP = {
       connectionFailed: 'WebSocket接続に失敗しました',
       notConnected:
         'WebSocketに接続されていません。しばらくしてからやり直してください',
+      voiceUploadFailed: '音声のアップロードに失敗しました',
       imageUploadFailed: '画像のアップロードに失敗しました',
       reply: '返信',
       replyTo: '返信先',
@@ -4362,6 +4361,10 @@ const jaJP = {
     updateKnowledgeBaseFailed: '知識ベースの更新に失敗しました：',
     editor: {
       insertImage: '画像を挿入',
+      convertAndEdit: 'Markdown に変換して編集',
+      pasteImageHint: '画像を挿入するか、スクリーンショットを貼り付けます',
+      pasteImageUnavailable:
+        'クリップボードに画像データがありません。画像だけをコピーするか、スクリーンショットを貼り付けてください。',
       imageTotalLimit: '各バージョンにつき画像は 32 枚、合計 40 MiB までです。',
       justEdited: 'たった今編集',
       discard: '変更を破棄',
@@ -4401,6 +4404,8 @@ const jaJP = {
       history: '変更履歴',
       version: 'バージョン {{version}}',
       restore: 'このバージョンを復元',
+      historyRetention:
+        '保存または復元すると、現在のバージョンを含む直近の 3 バージョンのみが保持されます。',
       historyChanged:
         '文書が更新されました。もう一度バージョンを選択してください。',
       conflict:
@@ -4461,15 +4466,12 @@ const jaJP = {
       removeFile: '{{name}} を外す',
       submitted: '送信済み',
       batchSubmitted: '{{count}} 件を送信しました',
-      parserSettings: '解析設定',
-      batchParser: '全ファイルのパーサー',
-      mixedParsers: '個別に設定済み',
-      noCommonParser:
-        'すべてのファイルに対応するパーサーがありません。ファイルごとに選択してください。',
       batchProgress: '{{done}} / {{total}} 件送信済み',
       emptyFile: 'ファイルが空です。内容のあるファイルを選択してください。',
       convertDoc:
-        'DOC ファイルを DOCX 形式で保存してからアップロードするか、DOC 対応のパーサーをインストールしてください。',
+        'アップロードする前に、DOC ファイルを DOCX 形式で保存してください。',
+      unsupportedFormat:
+        'このファイル形式は現在の知識エンジンではサポートされていません。',
       uploadingFile: 'ファイルをアップロード中...',
       fileSizeExceeded:
         'ファイルサイズが10MBの制限を超えています。より小さいファイルに分割してください。',
@@ -4480,11 +4482,6 @@ const jaJP = {
       processing: '処理中',
       completed: '完了',
       failed: '失敗',
-      selectParser: 'パーサーを選択',
-      builtInParser: '知識エンジンが提供',
-      noParserAvailable:
-        'このファイル形式に対応するパーサーがありません。対応するパーサープラグインをインストールしてください。',
-      installParserHint: 'マーケットプレイスでパーサープラグインを探す →',
       confirmUpload: 'アップロード',
       cancelUpload: 'キャンセル',
     },
@@ -4503,16 +4500,6 @@ const jaJP = {
     knowledgeEngine: 'ナレッジエンジン',
     knowledgeEngineRequired: 'ナレッジエンジンは必須です',
     selectKnowledgeEngine: 'ナレッジエンジンを選択',
-    installedParsers: 'インストール済みのパーサー',
-    marketplaceParsers: 'マーケットのパーサー',
-    noInstalledParsers:
-      '利用可能なパーサーがありません。以下からインストールしてください。',
-    noMarketplaceParsers: '他のパーサーはありません。',
-    parserInstallFailed:
-      'パーサーをインストールできませんでした。再試行してください。',
-    parserNotReady:
-      'プラグインはインストール済みですが、パーサーはまだ利用できません。',
-    parserMismatch: '新しいパーサーは {{name}} に対応していません。',
     engineUnavailable: 'ナレッジエンジン {{engine}} を利用できません',
     engineRecovery:
       'このワークスペースでプラグインをインストールまたは有効化し、更新してください。それまではアップロード、文書の編集、検索ができません。',

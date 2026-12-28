@@ -108,7 +108,6 @@ UNTESTED_PREFIXES = ('res/', 'desktop/', 'skills/')
 # Core Smoke starts Core, the Runtime, plugins and a Box from the checkout. These
 # locations are not read by that stack or by the regression-tool tests.
 SMOKE_UNAFFECTED_PREFIXES = ('docs/', 'dev-docs/', 'res/', 'desktop/', 'examples/', '.github/ISSUE_TEMPLATE/')
-# tools/profiles load this parser fixture in the smoke suite.
 SMOKE_SKILL_FIXTURES = 'skills/skills/langbot-testing/fixtures/'
 
 
@@ -256,6 +255,25 @@ def classify(paths):
                 path,
                 'src/langbot/pkg/persistence/',
                 'src/langbot/pkg/rag/',
+                'src/langbot/pkg/agent/runner/run_journal.py',
+                'src/langbot/pkg/agent/runner/run_ledger_store.py',
+                'src/langbot/pkg/agent/runner/orchestrator.py',
+                'src/langbot/pkg/agent/runner/handoff.py',
+                'src/langbot/pkg/agent/runner/run_inputs.py',
+                'src/langbot/pkg/utils/execution_lease.py',
+                'src/langbot/pkg/workspace/service.py',
+                'tests/unit_tests/agent/test_handoff_',
+                'tests/integration/storage/test_event_',
+                'tests/integration/storage/test_eba_artifacts.py',
+                'src/langbot/pkg/agent/runner/dashboard_inputs.py',
+                'src/langbot/pkg/agent/schedule_executor.py',
+                'src/langbot/pkg/schedule/schemas.py',
+                'tests/integration/storage/test_task_',
+                'src/langbot/pkg/agent/runner/input_spool.py',
+                'src/langbot/pkg/agent/runner/output_files.py',
+                'src/langbot/pkg/plugin/dashboard_media.py',
+                'src/langbot/pkg/plugin/input_attachment_actions.py',
+                'src/langbot/pkg/platform/adapters/websocket/',
                 'src/langbot/pkg/box/agent_retention.py',
                 'tests/unit_tests/box/test_agent_retention.py',
                 'src/langbot/pkg/storage/',
@@ -272,6 +290,9 @@ def classify(paths):
                 'src/langbot/pkg/plugin/',
                 'src/langbot/pkg/pipeline/',
                 'src/langbot/pkg/agent/',
+                'src/langbot/pkg/api/http/service/schedule.py',
+                'src/langbot/pkg/schedule/schemas.py',
+                'tests/integration/storage/test_task_',
                 'src/langbot/pkg/workflow/',
                 'src/langbot/pkg/api/http/service/workflow.py',
                 'src/langbot/pkg/api/http/service/workflow_run.py',

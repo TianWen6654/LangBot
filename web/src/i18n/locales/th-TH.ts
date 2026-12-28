@@ -3374,7 +3374,6 @@ const thTH = {
       EventListener: 'ฮุกเหตุการณ์แชท',
       Command: 'คำสั่ง',
       KnowledgeEngine: 'เครื่องมือความรู้',
-      Parser: 'ตัวแยกวิเคราะห์',
       Page: 'หน้า',
       Webhook: 'Webhook',
       Runner: 'รันเนอร์',
@@ -3826,7 +3825,6 @@ const thTH = {
       EventListener: 'ฮุกเหตุการณ์แชท',
       Command: 'คำสั่ง',
       KnowledgeEngine: 'เครื่องมือความรู้',
-      Parser: 'ตัวแยกวิเคราะห์',
       Page: 'หน้า',
       Webhook: 'Webhook',
       Runner: 'รันเนอร์',
@@ -4188,6 +4186,7 @@ const thTH = {
       connectionError: 'ข้อผิดพลาดการเชื่อมต่อ WebSocket',
       connectionFailed: 'เชื่อมต่อ WebSocket ล้มเหลว',
       notConnected: 'ยังไม่ได้เชื่อมต่อ WebSocket กรุณาลองใหม่ภายหลัง',
+      voiceUploadFailed: 'อัปโหลดเสียงไม่สำเร็จ',
       imageUploadFailed: 'อัปโหลดรูปภาพล้มเหลว',
       reply: 'ตอบกลับ',
       replyTo: 'ตอบกลับถึง',
@@ -4254,6 +4253,10 @@ const thTH = {
     updateKnowledgeBaseFailed: 'อัปเดตฐานความรู้ล้มเหลว: ',
     editor: {
       insertImage: 'แทรกรูปภาพ',
+      convertAndEdit: 'แปลงเป็น Markdown และแก้ไข',
+      pasteImageHint: 'แทรกรูปภาพหรือวางภาพหน้าจอ',
+      pasteImageUnavailable:
+        'ไม่มีข้อมูลรูปภาพในคลิปบอร์ด โปรดคัดลอกเฉพาะรูปภาพหรือวางภาพหน้าจอ',
       imageTotalLimit:
         'แต่ละเวอร์ชันรองรับรูปภาพสูงสุด 32 รูป รวมไม่เกิน 40 MiB',
       justEdited: 'เพิ่งแก้ไข',
@@ -4294,6 +4297,8 @@ const thTH = {
       history: 'ประวัติเวอร์ชัน',
       version: 'เวอร์ชัน {{version}}',
       restore: 'กู้คืนเวอร์ชันนี้',
+      historyRetention:
+        'หลังจากบันทึกหรือกู้คืน ระบบจะเก็บเฉพาะ 3 เวอร์ชันล่าสุด รวมถึงเวอร์ชันปัจจุบัน',
       historyChanged: 'เอกสารมีการเปลี่ยนแปลง โปรดเลือกเวอร์ชันอีกครั้ง',
       conflict:
         'มีการบันทึกเวอร์ชันใหม่แล้ว โปรดคัดลอกการแก้ไขของคุณก่อนยกเลิกและเปิดเวอร์ชันล่าสุด',
@@ -4351,15 +4356,10 @@ const thTH = {
       removeFile: 'นำ {{name}} ออก',
       submitted: 'ส่งแล้ว',
       batchSubmitted: 'ส่งแล้ว {{count}} ไฟล์',
-      parserSettings: 'ตั้งค่าการแยกวิเคราะห์',
-      batchParser: 'ตัวแยกวิเคราะห์สำหรับทุกไฟล์',
-      mixedParsers: 'ตั้งค่าแยกกัน',
-      noCommonParser:
-        'ไม่มีตัวแยกวิเคราะห์ที่รองรับทุกไฟล์ โปรดเลือกแยกสำหรับแต่ละไฟล์',
       batchProgress: 'ส่งแล้ว {{done}} จาก {{total}}',
       emptyFile: 'ไฟล์นี้ว่างเปล่า โปรดเลือกไฟล์ที่มีเนื้อหา',
-      convertDoc:
-        'บันทึกไฟล์ DOC เป็น DOCX ก่อนอัปโหลด หรือติดตั้งตัวแยกวิเคราะห์ที่รองรับ DOC',
+      convertDoc: 'บันทึกไฟล์ DOC เป็น DOCX ก่อนอัปโหลด',
+      unsupportedFormat: 'เครื่องมือความรู้ปัจจุบันไม่รองรับรูปแบบไฟล์นี้',
       uploadingFile: 'กำลังอัปโหลดไฟล์...',
       fileSizeExceeded: 'ขนาดไฟล์เกินขีดจำกัด 10MB กรุณาแบ่งเป็นไฟล์ขนาดเล็กลง',
       actions: 'การดำเนินการ',
@@ -4369,11 +4369,6 @@ const thTH = {
       processing: 'กำลังประมวลผล',
       completed: 'เสร็จสมบูรณ์',
       failed: 'ล้มเหลว',
-      selectParser: 'เลือกตัวแยกวิเคราะห์',
-      builtInParser: 'จัดเตรียมโดยเครื่องมือความรู้',
-      noParserAvailable:
-        'ไม่มีตัวแยกวิเคราะห์ที่รองรับไฟล์ประเภทนี้ กรุณาติดตั้งปลั๊กอินตัวแยกวิเคราะห์ที่สามารถจัดการรูปแบบนี้ได้',
-      installParserHint: 'เรียกดูปลั๊กอินตัวแยกวิเคราะห์ใน Marketplace →',
       confirmUpload: 'อัปโหลด',
       cancelUpload: 'ยกเลิก',
     },
@@ -4392,14 +4387,6 @@ const thTH = {
     knowledgeEngine: 'เครื่องมือความรู้',
     knowledgeEngineRequired: 'กรุณาเลือกเครื่องมือความรู้',
     selectKnowledgeEngine: 'เลือกเครื่องมือความรู้',
-    installedParsers: 'ตัวแยกวิเคราะห์ที่ติดตั้งแล้ว',
-    marketplaceParsers: 'ตัวแยกวิเคราะห์ในตลาด',
-    noInstalledParsers:
-      'ไม่มีตัวแยกวิเคราะห์ที่ใช้ได้ โปรดติดตั้งจากรายการด้านล่าง',
-    noMarketplaceParsers: 'ไม่มีตัวแยกวิเคราะห์อื่นในตลาด',
-    parserInstallFailed: 'ติดตั้งตัวแยกวิเคราะห์ไม่สำเร็จ โปรดลองอีกครั้ง',
-    parserNotReady: 'ติดตั้งปลั๊กอินแล้ว แต่ตัวแยกวิเคราะห์ยังไม่พร้อมใช้งาน',
-    parserMismatch: 'ตัวแยกวิเคราะห์ใหม่ไม่รองรับ {{name}}',
     engineUnavailable: 'เอนจินความรู้ {{engine}} ไม่พร้อมใช้งาน',
     engineRecovery:
       'ติดตั้งหรือเปิดใช้ปลั๊กอินในพื้นที่ทำงานนี้แล้วรีเฟรช ระหว่างนี้จะไม่สามารถอัปโหลด แก้ไขเอกสาร หรือค้นหาได้',

@@ -3436,7 +3436,6 @@ const viVN = {
       EventListener: 'Hook sự kiện chat',
       Command: 'Lệnh',
       KnowledgeEngine: 'Công cụ tri thức',
-      Parser: 'Trình phân tích',
       Page: 'Trang',
       Webhook: 'Webhook',
       Runner: 'Trình chạy',
@@ -3895,7 +3894,6 @@ const viVN = {
       EventListener: 'Hook sự kiện chat',
       Command: 'Lệnh',
       KnowledgeEngine: 'Công cụ tri thức',
-      Parser: 'Trình phân tích',
       Page: 'Trang',
       Webhook: 'Webhook',
       Runner: 'Trình chạy',
@@ -4261,6 +4259,7 @@ const viVN = {
       connectionError: 'Lỗi kết nối WebSocket',
       connectionFailed: 'Kết nối WebSocket thất bại',
       notConnected: 'WebSocket chưa kết nối, vui lòng thử lại sau',
+      voiceUploadFailed: 'Tải âm thanh lên thất bại',
       imageUploadFailed: 'Tải hình ảnh lên thất bại',
       reply: 'Trả lời',
       replyTo: 'Trả lời cho',
@@ -4326,6 +4325,10 @@ const viVN = {
     updateKnowledgeBaseFailed: 'Cập nhật cơ sở tri thức thất bại: ',
     editor: {
       insertImage: 'Chèn hình ảnh',
+      convertAndEdit: 'Chuyển sang Markdown và chỉnh sửa',
+      pasteImageHint: 'Chèn hình ảnh hoặc dán ảnh chụp màn hình',
+      pasteImageUnavailable:
+        'Bảng tạm không có dữ liệu hình ảnh. Hãy sao chép riêng hình ảnh hoặc dán ảnh chụp màn hình.',
       imageTotalLimit:
         'Mỗi phiên bản hỗ trợ tối đa 32 ảnh với tổng dung lượng không quá 40 MiB.',
       justEdited: 'Vừa chỉnh sửa',
@@ -4366,6 +4369,8 @@ const viVN = {
       history: 'Lịch sử phiên bản',
       version: 'Phiên bản {{version}}',
       restore: 'Khôi phục phiên bản này',
+      historyRetention:
+        'Sau khi lưu hoặc khôi phục, chỉ 3 phiên bản gần nhất được giữ lại, bao gồm cả phiên bản hiện tại.',
       historyChanged: 'Tài liệu đã thay đổi. Hãy chọn lại phiên bản.',
       conflict:
         'Đã có phiên bản mới. Hãy sao chép các thay đổi trước khi hủy và mở phiên bản mới nhất.',
@@ -4424,15 +4429,11 @@ const viVN = {
       removeFile: 'Bỏ {{name}}',
       submitted: 'Đã gửi',
       batchSubmitted: 'Đã gửi {{count}} tệp',
-      parserSettings: 'Cài đặt phân tích',
-      batchParser: 'Bộ phân tích cho tất cả',
-      mixedParsers: 'Đã chọn riêng',
-      noCommonParser:
-        'Không có bộ phân tích nào hỗ trợ tất cả các tệp này. Hãy chọn riêng cho từng tệp.',
       batchProgress: 'Đã gửi {{done}} / {{total}}',
       emptyFile: 'Tệp trống. Vui lòng chọn tệp có nội dung.',
-      convertDoc:
-        'Lưu tệp DOC dưới dạng DOCX trước khi tải lên hoặc cài đặt trình phân tích hỗ trợ DOC.',
+      convertDoc: 'Hãy lưu tệp DOC thành DOCX trước khi tải lên.',
+      unsupportedFormat:
+        'Công cụ tri thức hiện tại không hỗ trợ định dạng tệp này.',
       uploadingFile: 'Đang tải tệp lên...',
       fileSizeExceeded:
         'Kích thước tệp vượt quá giới hạn 10MB. Vui lòng chia thành các tệp nhỏ hơn.',
@@ -4443,11 +4444,6 @@ const viVN = {
       processing: 'Đang xử lý',
       completed: 'Hoàn tất',
       failed: 'Thất bại',
-      selectParser: 'Chọn trình phân tích',
-      builtInParser: 'Được cung cấp bởi Công cụ tri thức',
-      noParserAvailable:
-        'Không có trình phân tích hỗ trợ loại tệp này. Vui lòng cài đặt plugin trình phân tích có thể xử lý định dạng này.',
-      installParserHint: 'Duyệt plugin trình phân tích trong Marketplace →',
       confirmUpload: 'Tải lên',
       cancelUpload: 'Hủy',
     },
@@ -4466,14 +4462,6 @@ const viVN = {
     knowledgeEngine: 'Công cụ tri thức',
     knowledgeEngineRequired: 'Công cụ tri thức là bắt buộc',
     selectKnowledgeEngine: 'Chọn công cụ tri thức',
-    installedParsers: 'Trình phân tích đã cài đặt',
-    marketplaceParsers: 'Trình phân tích trên chợ',
-    noInstalledParsers:
-      'Chưa có trình phân tích phù hợp. Hãy cài đặt từ danh sách bên dưới.',
-    noMarketplaceParsers: 'Không còn trình phân tích nào khác.',
-    parserInstallFailed: 'Không thể cài trình phân tích. Hãy thử lại.',
-    parserNotReady: 'Đã cài plugin nhưng trình phân tích chưa sẵn sàng.',
-    parserMismatch: 'Trình phân tích mới không hỗ trợ {{name}}.',
     engineUnavailable: 'Công cụ tri thức {{engine}} không khả dụng',
     engineRecovery:
       'Cài đặt hoặc bật plugin trong không gian làm việc này rồi tải lại. Trước đó, bạn không thể tải lên, chỉnh sửa tài liệu hay tìm kiếm.',

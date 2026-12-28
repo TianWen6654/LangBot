@@ -234,6 +234,16 @@ async def test_input_content_forwarding_uses_trusted_identity_scope_and_cancella
     "action,payload,response",
     [
         (
+            PluginToRuntimeAction.READ_INPUT_ATTACHMENT,
+            {"refs": ["att-1", "att-2"]},
+            {
+                "items": [
+                    {"ref": ref, "size": 1, "content": "QQ=="}
+                    for ref in ["att-1", "att-2"]
+                ]
+            },
+        ),
+        (
             PluginToRuntimeAction.EXPORT_BOX_FILES,
             {"paths": ["/out/report.txt"]},
             {"items": []},
@@ -704,20 +714,6 @@ async def test_plugin_handler_forwards_invoke_llm_with_validated_timeout():
             {"query_id": 5, "query": "hello"},
             120.0,
         ),
-        (
-            PluginToRuntimeAction.LIST_PARSERS,
-            {},
-            PluginToRuntimeAction.LIST_PARSERS,
-            {},
-            30,
-        ),
-        (
-            PluginToRuntimeAction.INVOKE_PARSER,
-            {"parser": "pdf", "file_key": "file"},
-            PluginToRuntimeAction.INVOKE_PARSER,
-            {"parser": "pdf", "file_key": "file"},
-            300,
-        ),
     ],
 )
 async def test_plugin_handler_proxies_control_actions(
@@ -852,6 +848,49 @@ async def test_plugin_handler_plugin_storage_actions_add_owner(action, expected_
             15.0,
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        PluginToRuntimeAction.GET_PLUGIN_STORAGE_KEYS,
+        PluginToRuntimeAction.GET_PLUGIN_STORAGE,
+        PluginToRuntimeAction.SET_PLUGIN_STORAGE,
+        PluginToRuntimeAction.DELETE_PLUGIN_STORAGE,
+    ],
+)
+async def test_plugin_storage_rejects_requests_while_host_is_disconnected(
+    action, caplog
+):
+    handler, manager, control = _handler()
+    manager.plugins = [FakePluginContainer(runtime_handler=handler)]
+    handler.context.control_handler = None
+
+    async with ProtocolSession(handler) as session:
+        response = await session.request(action.value, {"key": "cache"})
+        assert response["code"] != 0
+        assert response["data"] == {"error_code": "plugin_storage_host_disconnected"}
+        assert "Runtime action" not in caplog.text
+
+        handler.context.control_handler = control
+        response = await session.request(action.value, {"key": "cache"})
+        assert response["code"] == 0
+        assert len(control.calls) == 1
+
+
+@pytest.mark.parametrize("runtime_closing", [True, False])
+async def test_plugin_storage_stops_forwarding_during_shutdown(runtime_closing):
+    handler, manager, control = _handler()
+    manager.plugins = [FakePluginContainer(runtime_handler=handler)]
+    handler.context.closing = runtime_closing
+    control._closed = not runtime_closing
+    async with ProtocolSession(handler) as session:
+        response = await session.request(
+            PluginToRuntimeAction.SET_PLUGIN_STORAGE.value, {}
+        )
+    assert response["code"] != 0
+    assert response["data"] == {"error_code": "plugin_storage_host_disconnected"}
+    assert not control.calls
 
 
 async def test_plugin_handler_workspace_storage_fails_without_runtime_binding():
@@ -1599,7 +1638,6 @@ async def test_plugin_connection_handler_execute_command_and_parse_document_help
     command_chunks = [
         chunk async for chunk in handler.execute_command({"command": "admin"})
     ]
-    parse_result = await handler.parse_document({"filename": "a.pdf"}, b"pdf")
 
     assert command_chunks == [
         {"command_response": {"text": "one"}},
@@ -1611,18 +1649,6 @@ async def test_plugin_connection_handler_execute_command_and_parse_document_help
         {"command_context": {"command": "admin"}},
         plugin_handler_module.LONG_RUNNING_OPERATION_TIMEOUT,
     )
-    assert parse_result == {
-        "parsed": {"context": {"filename": "a.pdf", "file_key": "file-key"}}
-    }
-    assert calls[-2:] == [
-        ("send_file", b"pdf", ""),
-        (
-            "call_action",
-            RuntimeToPluginAction.PARSE_DOCUMENT,
-            {"context": {"filename": "a.pdf", "file_key": "file-key"}},
-            300,
-        ),
-    ]
 
 
 async def test_reply_stream_forwarder_uses_trusted_plugin_identity():

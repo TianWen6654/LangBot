@@ -2,7 +2,6 @@ import { spaceLink } from '@/lib/space-link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bot,
-  FileText,
   Puzzle,
   SquareTerminal,
   ExternalLink,
@@ -20,14 +19,11 @@ import type { PluginV4 } from '@/app/infra/entities/plugin';
 import type {
   CommandProcessorDescriptor,
   RunnerDescriptor,
-  ParserInfo,
 } from '@/app/infra/entities/api';
 import {
   RunnerMarketplaceError,
   getErrorMessage,
   installMarketplaceRunner,
-  installMarketplaceParser,
-  resumePendingParserInstall,
   installMarketplaceEventProcessor,
   installMarketplaceCommandProcessor,
   resumePendingEventProcessorInstall,
@@ -63,16 +59,6 @@ function installErrorMessage(
   t: ReturnType<typeof useTranslation>['t'],
   usage: CatalogUsage = 'agent',
 ) {
-  if (usage === 'parser') {
-    if (error instanceof RunnerMarketplaceError) {
-      if (error.code === 'version-unavailable')
-        return t('knowledge.engineVersionUnavailable');
-      if (error.code === 'install-timeout')
-        return t('knowledge.engineInstallTimeout');
-      return t('knowledge.parserNotReady');
-    }
-    return getErrorMessage(error) || t('knowledge.parserInstallFailed');
-  }
   const scope =
     usage === 'command' ? 'agents.commandProcessor' : 'wizard.aiEngine';
   if (error instanceof RunnerMarketplaceError) {
@@ -99,7 +85,6 @@ function useRunnerIcon(option: RunnerOption) {
 }
 
 function usageIcon(usage: CatalogUsage) {
-  if (usage === 'parser') return FileText;
   return usage === 'command'
     ? SquareTerminal
     : usage === 'event'
@@ -271,7 +256,6 @@ export default function RunnerSelect({
   disabled = false,
   onEventProcessorInstalled,
   onCommandProcessorInstalled,
-  onParserInstalled,
 }: {
   options: RunnerOption[];
   label: string;
@@ -283,7 +267,6 @@ export default function RunnerSelect({
   resumeInstall?: boolean;
   disabled?: boolean;
   onEventProcessorInstalled?: (component: RunnerDescriptor) => void;
-  onParserInstalled?: (parser: ParserInfo) => void;
   onCommandProcessorInstalled?: (component: CommandProcessorDescriptor) => void;
 }) {
   const { t } = useTranslation();
@@ -302,8 +285,6 @@ export default function RunnerSelect({
   >(null);
   const [diagnosing, setDiagnosing] = useState(false);
   const diagnoseRunner = useCallback(async () => {
-    // Parser options already come from the live, format-filtered registry.
-    if (usage === 'parser') return null;
     const pluginId = runnerPluginId(value);
     if (!pluginId) return null;
     const status = await httpClient.getPluginSystemStatus();
@@ -373,30 +354,21 @@ export default function RunnerSelect({
       return;
     let cancelled = false;
     const resume =
-      usage === 'parser'
-        ? resumePendingParserInstall(installScope).then((parser) => {
-            if (!cancelled && parser) {
-              onParserInstalled?.(parser);
+      usage === 'command'
+        ? resumePendingCommandProcessorInstall(installScope).then(
+            (component) => {
+              if (!cancelled && component) {
+                onCommandProcessorInstalled?.(component);
+                void loadCatalog();
+              }
+            },
+          )
+        : resumePendingEventProcessorInstall(installScope).then((component) => {
+            if (!cancelled && component) {
+              onEventProcessorInstalled?.(component);
               void loadCatalog();
             }
-          })
-        : usage === 'command'
-          ? resumePendingCommandProcessorInstall(installScope).then(
-              (component) => {
-                if (!cancelled && component) {
-                  onCommandProcessorInstalled?.(component);
-                  void loadCatalog();
-                }
-              },
-            )
-          : resumePendingEventProcessorInstall(installScope).then(
-              (component) => {
-                if (!cancelled && component) {
-                  onEventProcessorInstalled?.(component);
-                  void loadCatalog();
-                }
-              },
-            );
+          });
     void resume.catch((error) => {
       if (!cancelled) setInstallError(installErrorMessage(error, t, usage));
     });
@@ -410,14 +382,12 @@ export default function RunnerSelect({
     disabled,
     onEventProcessorInstalled,
     onCommandProcessorInstalled,
-    onParserInstalled,
     loadCatalog,
     t,
   ]);
 
   useEffect(() => {
-    // A batch has one parser picker per file. Load the market only on demand.
-    if (usage !== 'parser') void loadCatalog();
+    void loadCatalog();
   }, [loadCatalog, usage]);
 
   useEffect(() => {
@@ -456,70 +426,52 @@ export default function RunnerSelect({
   const selectedOption = displayOptions.find((option) => option.name === value);
   const UsageIcon = usageIcon(usage);
   const copy =
-    usage === 'parser'
+    usage === 'command'
       ? {
-          placeholder: 'knowledge.documentsTab.selectParser',
-          installed: 'knowledge.installedParsers',
-          noInstalled: 'knowledge.noInstalledParsers',
-          marketplace: 'knowledge.marketplaceParsers',
+          placeholder: 'agents.commandProcessor.selectPlugin',
+          installed: 'plugins.installed',
+          noInstalled: 'agents.commandProcessor.noPlugins',
+          marketplace: 'plugins.marketplace',
           marketUrl: spaceLink(
-            'https://space.langbot.app/market?type=plugin&component=Parser',
-            'knowledge_form',
+            'https://space.langbot.app/market?type=plugin&component=Command',
+            'runner_select',
           ),
-          noMarketplace: 'knowledge.noMarketplaceParsers',
-          loadingCatalog: 'knowledge.loadingEngineCatalog',
-          catalogUnavailable: 'knowledge.engineCatalogUnavailable',
-          diagnosis: 'agents.runnerDiagnosis',
+          noMarketplace: 'agents.commandProcessor.noMarketplace',
+          docs: 'agents.commandProcessor.docs',
+          docsUrl: 'https://langbot.app/docs/zh/plugin/dev/components/command',
+          loadingCatalog: 'agents.commandProcessor.loadingCatalog',
+          catalogUnavailable: 'agents.commandProcessor.catalogUnavailable',
+          diagnosis: 'agents.commandProcessor.diagnosis',
         }
-      : usage === 'command'
-        ? {
-            placeholder: 'agents.commandProcessor.selectPlugin',
-            installed: 'plugins.installed',
-            noInstalled: 'agents.commandProcessor.noPlugins',
-            marketplace: 'plugins.marketplace',
-            marketUrl: spaceLink(
-              'https://space.langbot.app/market?type=plugin&component=Command',
-              'runner_select',
-            ),
-            noMarketplace: 'agents.commandProcessor.noMarketplace',
-            docs: 'agents.commandProcessor.docs',
-            docsUrl:
-              'https://langbot.app/docs/zh/plugin/dev/components/command',
-            loadingCatalog: 'agents.commandProcessor.loadingCatalog',
-            catalogUnavailable: 'agents.commandProcessor.catalogUnavailable',
-            diagnosis: 'agents.commandProcessor.diagnosis',
-          }
-        : {
-            placeholder:
-              usage === 'event'
-                ? 'agents.eventProcessor.selectComponent'
-                : 'common.select',
-            installed:
-              usage === 'event'
-                ? 'plugins.installed'
-                : 'agents.installedRunners',
-            noInstalled:
-              usage === 'event'
-                ? 'agents.eventProcessor.noComponents'
-                : 'agents.noInstalledRunners',
-            marketplace:
-              usage === 'event'
-                ? 'plugins.marketplace'
-                : 'agents.marketplaceRunners',
-            marketUrl: spaceLink(
-              `https://space.langbot.app/market?type=plugin&component=Runner&runner_usage=${usage}`,
-              'runner_select',
-            ),
-            noMarketplace: 'wizard.aiEngine.noMarketplaceRunners',
-            docs:
-              usage === 'event'
-                ? 'bots.routingHelp.docs'
-                : 'bots.routingHelp.runnerDocs',
-            docsUrl: 'https://langbot.app/docs/zh/plugin/dev/components/runner',
-            loadingCatalog: 'wizard.aiEngine.loadingCatalog',
-            catalogUnavailable: 'wizard.aiEngine.catalogUnavailable',
-            diagnosis: 'agents.runnerDiagnosis',
-          };
+      : {
+          placeholder:
+            usage === 'event'
+              ? 'agents.eventProcessor.selectComponent'
+              : 'common.select',
+          installed:
+            usage === 'event' ? 'plugins.installed' : 'agents.installedRunners',
+          noInstalled:
+            usage === 'event'
+              ? 'agents.eventProcessor.noComponents'
+              : 'agents.noInstalledRunners',
+          marketplace:
+            usage === 'event'
+              ? 'plugins.marketplace'
+              : 'agents.marketplaceRunners',
+          marketUrl: spaceLink(
+            `https://space.langbot.app/market?type=plugin&component=Runner&runner_usage=${usage}`,
+            'runner_select',
+          ),
+          noMarketplace: 'wizard.aiEngine.noMarketplaceRunners',
+          docs:
+            usage === 'event'
+              ? 'bots.routingHelp.docs'
+              : 'bots.routingHelp.runnerDocs',
+          docsUrl: 'https://langbot.app/docs/zh/plugin/dev/components/runner',
+          loadingCatalog: 'wizard.aiEngine.loadingCatalog',
+          catalogUnavailable: 'wizard.aiEngine.catalogUnavailable',
+          diagnosis: 'agents.runnerDiagnosis',
+        };
   const activePluginId = pendingInstall?.pluginId ?? installingPluginId;
   const activeTask = pendingInstall
     ? tasks.find((task) => task.taskId === pendingInstall.taskId)
@@ -561,11 +513,7 @@ export default function RunnerSelect({
               extensionType: 'plugin',
             }),
         };
-        if (usage === 'parser') {
-          onParserInstalled?.(
-            await installMarketplaceParser(plugin, installOptions),
-          );
-        } else if (usage === 'command') {
+        if (usage === 'command') {
           onCommandProcessorInstalled?.(
             await installMarketplaceCommandProcessor(plugin, installOptions),
           );
@@ -577,12 +525,11 @@ export default function RunnerSelect({
           onInstalled?.(await installMarketplaceRunner(plugin, installOptions));
         }
         await loadCatalog();
-        if (usage !== 'parser')
-          toast.success(
-            t('agents.runnerInstallSuccess', {
-              runner: extractI18nObject(plugin.label) || plugin.name,
-            }),
-          );
+        toast.success(
+          t('agents.runnerInstallSuccess', {
+            runner: extractI18nObject(plugin.label) || plugin.name,
+          }),
+        );
       } catch (error) {
         const message = installErrorMessage(error, t, usage);
         setInstallError(message);
@@ -605,25 +552,17 @@ export default function RunnerSelect({
       disabled,
       onEventProcessorInstalled,
       onCommandProcessorInstalled,
-      onParserInstalled,
     ],
   );
 
   return (
-    <div
-      className={
-        usage === 'parser'
-          ? 'w-full min-w-0 space-y-2'
-          : 'w-full max-w-[22rem] space-y-2'
-      }
-    >
+    <div className="w-full max-w-[22rem] space-y-2">
       <Select
         disabled={disabled}
         value={value}
         onValueChange={handleValueChange}
         onOpenChange={(open) => {
-          if (open && (usage === 'parser' || (catalogError && !catalogLoading)))
-            void loadCatalog();
+          if (open && catalogError && !catalogLoading) void loadCatalog();
         }}
       >
         <SelectTrigger
@@ -653,13 +592,11 @@ export default function RunnerSelect({
                     ? option.description
                     : option.description &&
                       extractI18nObject(option.description)) ||
-                  (usage === 'parser' && option.name === 'builtin'
-                    ? t('knowledge.documentsTab.builtInParser')
-                    : installedRunnerDescription(
-                        option,
-                        marketplaceRunners,
-                        installedPluginDescriptions,
-                      ));
+                  installedRunnerDescription(
+                    option,
+                    marketplaceRunners,
+                    installedPluginDescriptions,
+                  );
                 return (
                   <SelectItem
                     key={option.name}
