@@ -16,6 +16,8 @@ If the embedding model is still required, check that both Core and the LangRAG p
 ### Enabling or disabling vectors for an existing knowledge base
 In **Knowledge base settings**, turn on **Enable vector search**. Choose an embedding model from the list that appears below the switch and click **Save**. The instance needs a vector database. LangRAG builds vectors from existing passages in the background. The settings panel shows progress. Full-text search remains available during the build. When the build succeeds, hybrid search becomes the default. If it fails, check the status and retry.
 To switch back to full-text search, turn vector search off and save. The background task removes this knowledge base’s vectors. Retained originals, document text and version history remain available. To switch embedding models, disable vectors and then enable them with the new model. Legacy LangRAG vector knowledge bases continue to use their existing index and retrieval settings.
+In vector-only search, Multi-Query and Step-Back can find the same chunk more than once. LangRAG keeps the match with the shortest distance for each chunk before ranking the results. Ties keep the first match.
+For hybrid search in a legacy LangRAG knowledge base using local Chroma, set **Vector Search Weight** to `0` for keyword matches only or `1` for vector matches only. At `0`, if no keywords match, the search returns no passages.
 On single-workspace upgrades, if both the original and workspace-specific collections contain data for a legacy knowledge base, LangRAG continues using the workspace collection and preserves the original collection.
 
 ### Keeping originals and editing imported documents
@@ -49,6 +51,7 @@ Click the document title or the filename in the toolbar to rename it. Press Ente
 Select text to open the floating toolbar, where you can apply bold formatting or add a link. Type `/` on a blank line to insert a heading, list or code block. To edit the Markdown directly, choose **Markdown source** in the toolbar. The editor opens in source mode when rich-text editing would change the document’s syntax.
 Paste a screenshot at the cursor with Ctrl+V (⌘V on macOS) in either rich text or Markdown source mode. A selection copied from a web page may contain text without the image data. If an image is missing, copy the image itself or paste a screenshot.
 Click **Save** or press Ctrl+S (⌘S on macOS). The editor saves the text as Markdown and LangRAG updates the index for that document only.
+With default chunking, saving or restoring a document can keep unchanged chunks. Hybrid knowledge bases using Chroma or pgvector can also reuse stored vectors after a restart. Both Core and LangRAG must support incremental updates. An older document without model information, a change in embedding configuration or a different chunking strategy can require a full rebuild.
 You can also correct the text extracted from an upload. After saving, full-text search and any enabled vector index use the revised text. If you kept the original PDF, you can still preview it to check your edits.
 In LangRAG knowledge bases that store passages in Core, choose **Version history** in the toolbar to preview an earlier version. **Restore this version** saves the selected content as a new version.
 After each successful save or restore, LangBot keeps up to **three versions per document, including the current one**. The remaining versions keep their numbers. If a document had more versions before the upgrade, viewing it leaves that history intact. A retained original file is stored separately and does not count toward the limit.
@@ -70,19 +73,24 @@ When converting to Markdown, LangBot can extract embedded raster images from PDF
 Identical images uploaded within a workspace share the same stored data. Each document keeps its own access permissions. When an older version is removed, its images become eligible for scheduled cleanup only if no retained version or other document uses them.
 
 ### Keyword expansion and follow-up reads
+With LangRAG’s parent-child index, **Context Window** counts parent chunks on each side of a hit. Set it to `1` to include the previous and next parents when available, regardless of how many children each contains.
 If users describe a problem in different words than your documents, open **Knowledge base settings → Retrieval Settings → Query Rewriting → LLM keyword expansion** and select a rewrite model. LangRAG appends a short list of terms to the original full-text query. Hybrid search still embeds the original question. If the rewrite model is unavailable or returns no usable terms, LangRAG searches with the original question.
-With the AgenticRAG plugin enabled, the agent can follow a LangRAG hit to its neighboring passages or read the same document a page at a time. This works for knowledge bases indexed in the Core database and only within the knowledge bases bound to the current chat.
+With LocalAgent lookup enabled, the model can read nearby passages or page through a document in supported full-text bases.
 
 ## Using the Knowledge Base
 Go to your Chat configuration, under the "AI" tab, choose `Local Agent` as the runner, then select the knowledge base you just created.
-On supported versions of LocalAgent, adding a knowledge base in the WebUI chat Agent editor turns on **Agent knowledge lookup** by default. If you turned it off, it stays off. This switch is in the knowledge section and applies to all bases selected for that Agent. Other configuration paths keep the runner’s defaults.
-With lookup enabled, the model can use `knowledge` to list authorized bases, run additional searches and read surrounding passages where supported. Automatic retrieval stays on. If `query_knowledge` is already available, LocalAgent skips adding `knowledge`.
+Core supplies the read-only `knowledge` tool to Runners. Document editing requires separate authorization. LocalAgent 0.2.24 no longer registers the tool locally. Deploy it with a Core version that provides the tool before resuming traffic.
+
+With a knowledge base selected, LocalAgent 0.2.24 defaults both **Agent knowledge lookup** (`knowledge-tool-enabled`) and **Automatic knowledge retrieval** (`knowledge-auto-retrieve`) to on. Saved settings take precedence, including an explicit `false`. For on-demand search only, turn off automatic retrieval and leave lookup on. If the model does not search, there are zero searches. Turn both off to disable both paths. Other plugins may recall memories independently.
+Use `knowledge` with `list`, `search` or `read`. Search only selected, authorized bases. Pass one `kb_id` or a non-empty array of distinct `kb_ids`. Check `failed_kb_ids` before treating an empty result as a miss.
+If a `knowledge` search exceeds `max-tool-result-chars`, Core shortens snippets and marks the result as `truncated`. It can omit document names and then lower-ranked hits to make room for source IDs and the list of knowledge bases that failed. Reduce `top_k` or raise the character limit to see more of each hit. If even one source cannot fit, the tool reports a budget error. Below 19 characters, only a generic preview of the error fits the configured preview limit.
 
 ### Configure Reranking (Optional)
 After selecting a knowledge base, you can configure a **Rerank Model** below to improve retrieval quality:
 - **Rerank Model**: Select a configured rerank model (if none available, add one in Model Configuration first)
 - **Rerank Top-K**: Number of most relevant results to keep after reranking, default is 5
 Rerank models are optional. When configured, candidate documents from knowledge base retrieval are re-scored by the rerank model, keeping only the top-K most relevant results before passing them to the LLM, significantly reducing noise from irrelevant content.
+If the reranker scores the same candidate more than once, only its highest score counts toward Top-K. LangBot ignores results without a valid candidate index.
 When LangRAG uses an LLM to rerank passages, numbers inside `<think>` blocks do not affect the ranking. If the model returns only reasoning, LangRAG keeps the original retrieval order.
 LangBot's built-in knowledge base can be used only when the runner is set to `Local Agent`. For other runners, refer to their documentation.
 Now you can use the knowledge base in `Chat Debug`, or through the bot linked to this Chat:

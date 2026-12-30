@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from langbot_plugin.box import client as box_client
 from langbot_plugin.box.errors import BoxValidationError
 from langbot_plugin.box.models import BoxHostMountMode, BoxSpec
 
 BIND_MOUNT_BACKENDS = ('docker', 'nsjail')
+WORKSPACE_FILE_LIMIT = getattr(box_client, 'WORKSPACE_FILE_LIMIT', 1024 * 1024)
 
 
 @dataclass(frozen=True)
@@ -23,12 +25,15 @@ class WorkspaceStorage:
     sdk_flag: str | None = None
     agent_mount: str | None = None
     volume_backend: str | None = None
-
-    @property
-    def mounted(self) -> bool:
-        return self.agent_mount is not None
+    managed_pool: bool = False
+    mounted: bool = False
+    portable_snapshots: bool = False
 
     def require_backend(self, backend: str | None) -> None:
+        if self.managed_pool:
+            if backend != 'opensandbox':
+                raise BoxValidationError('The managed file pool requires the platform OpenSandbox backend')
+            return
         selected = _VOLUME_BACKENDS.get(backend)
         if self.volume_backend and selected is not self:
             raise BoxValidationError(f'{self.label} volume configuration mismatch')
@@ -41,6 +46,30 @@ class WorkspaceStorage:
 
     def compatible_client(self, client) -> bool:
         return not self.sdk_flag or getattr(client, self.sdk_flag, False) is True
+
+    def supports_checkpoints(self, backend: str | None, features=None) -> bool:
+        if self.managed_pool:
+            return backend == 'opensandbox' and (features is None or 'managed_workspace_checkpoints' in features)
+        return self.portable_snapshots and backend in BIND_MOUNT_BACKENDS
+
+    async def describe(self, client, action, name: str) -> dict:
+        if self.managed_pool:
+            if name != 'assistant':
+                raise BoxValidationError('Only the assistant can access its managed file lease')
+            return await client.managed_assistant_files(action)
+        return await client.get_durable_workspace(name, action_context=action)
+
+    async def remove(self, client, action, spec, *, idle: bool) -> bool:
+        """Leave managed lease expiry to Box. Only an explicit reset may stop live compute."""
+        if self.managed_pool:
+            if idle:
+                return not (await self.describe(client, action, 'assistant'))['exists']
+            await client.managed_assistant_files(action, reset=True)
+            return True
+        if idle or self.mounted or self.volume_backend:
+            return await client.delete_durable_workspace(spec, action_context=action, only_if_asleep=idle)
+        await client.delete_durable_workspace(spec, action_context=action)
+        return True
 
     def mismatch(self, features) -> str | None:
         # A Runtime advertising two stores cannot safely identify the current owner.
@@ -58,18 +87,26 @@ class WorkspaceStorage:
                 raise BoxValidationError(f'{self.label} requires network access')
 
 
-_STORAGE = {
-    'local': WorkspaceStorage('local'),
-    'juicefs': WorkspaceStorage(
-        'JuiceFS', 'juicefs_workspace', sdk_flag='supports_juicefs_workspace', agent_mount='juicefs_auto_mount'
-    ),
-    'opensandbox': WorkspaceStorage('OpenSandbox', 'opensandbox_workspace', volume_backend='opensandbox'),
-}
+if hasattr(box_client, 'workspace_profiles'):
+    _STORAGE = {name: WorkspaceStorage(**profile) for name, profile in box_client.workspace_profiles().items()}
+else:
+    # SDK 0.7.38 predates provider discovery. Preserve its existing mount and mismatch checks.
+    _STORAGE = {
+        'local': WorkspaceStorage('local', portable_snapshots=True),
+        'juicefs': WorkspaceStorage(
+            'JuiceFS', 'juicefs_workspace', 'supports_juicefs_workspace', 'juicefs_auto_mount', mounted=True
+        ),
+        'opensandbox': WorkspaceStorage('OpenSandbox', 'opensandbox_workspace', volume_backend='opensandbox'),
+    }
 _VOLUME_BACKENDS = {store.volume_backend: store for store in _STORAGE.values() if store.volume_backend}
+# Never selectable by the self-hosted provider setting or a request.
+_MANAGED_FILES = WorkspaceStorage('Managed file pool', managed_pool=True)
 AGENT_BACKENDS = (*BIND_MOUNT_BACKENDS, *_VOLUME_BACKENDS)
 
 
-def workspace_storage(config: dict) -> WorkspaceStorage:
+def workspace_storage(config: dict, *, managed=False) -> WorkspaceStorage:
+    if managed:
+        return _MANAGED_FILES
     return _STORAGE[config.get('workspace_storage', {}).get('provider', 'local')]
 
 
@@ -103,9 +140,10 @@ def validate_workspace_config(config: dict, *, multi_workspace: bool) -> None:
     if (
         not isinstance(storage, dict)
         or storage.keys() - {'provider'}
-        or storage.get('provider', 'local') not in tuple(_STORAGE)
+        or not isinstance(storage.get('provider', 'local'), str)
+        or storage.get('provider', 'local') not in _STORAGE
     ):
-        raise BoxValidationError('box.workspace_storage accepts only provider: local, juicefs or opensandbox')
+        raise BoxValidationError('box.workspace_storage accepts only provider: ' + ', '.join(_STORAGE))
     policy = workspace_storage(config)
     if policy.volume_backend:
         if (

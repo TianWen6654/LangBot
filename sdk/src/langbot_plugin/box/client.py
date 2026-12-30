@@ -35,6 +35,7 @@ from .file_batches import (
     Batch,
     DeleteMatchingFiles,
     DiscardSnapshot,
+    EnsureOutbox,
     SnapshotFiles,
     guest_spec,
 )
@@ -50,11 +51,16 @@ from .protocol import (
     CAP_CONDITIONAL_DELETE,
     CAP_FILE_BATCH,
     CAP_FILE_OPERATION,
+    CAP_RUN_OUTBOX,
     MIN_BOX_PROTOCOL_VERSION,
     NETWORK_WORKSPACE_REQUIREMENTS,
     parse_init_negotiation,
 )
-from .workspace_storage import workspace_provider
+from .workspace_storage import workspace_profiles, workspace_provider
+from .workspace_operations import (
+    FILE_LIMIT as WORKSPACE_FILE_LIMIT,
+    WorkspaceOperation,
+)
 from .error_codec import decode_box_error, legacy_error_type
 from .async_utils import wait_shielded_completion
 from .errors import (
@@ -80,6 +86,9 @@ from .models import (
 
 __all__ = [
     "ActionRPCBoxClient",
+    "workspace_profiles",
+    "WorkspaceOperation",
+    "WORKSPACE_FILE_LIMIT",
     "BoxRuntimeClient",
     "FileRequest",
     "Batch",
@@ -419,7 +428,11 @@ class ActionRPCBoxClient(BoxRuntimeClient):
         *,
         action_context: ActionContext,
     ) -> BoxFileOperationResult:
-        if isinstance(request, Batch) and CAP_FILE_BATCH not in self.capabilities:
+        if isinstance(request, Batch) and (
+            CAP_FILE_BATCH not in self.capabilities
+            or isinstance(request, EnsureOutbox)
+            and CAP_RUN_OUTBOX not in self.capabilities
+        ):
             # Select legacy EXEC before dispatch only. Never replay a failed
             # batch against an older protocol or a replacement generation.
             result = await self.execute(
@@ -820,6 +833,7 @@ class ActionRPCBoxClient(BoxRuntimeClient):
         last=True,
         abort=False,
         verify=False,
+        replace_digest=None,
     ):
         file_key = "ft1_" + uuid.uuid4().hex + uuid.uuid4().hex
         restore = archive is not None
@@ -850,6 +864,11 @@ class ActionRPCBoxClient(BoxRuntimeClient):
                     "known": list(known),
                     "restore": restore,
                     **({"verify": True} if verify else {}),
+                    **(
+                        {"replace_digest": replace_digest}
+                        if replace_digest is not None
+                        else {}
+                    ),
                     "attempt": attempt,
                     "first": first,
                     "last": last,

@@ -370,11 +370,13 @@ class LLMContextSummarizer:
         api: typing.Any,
         model_id: str,
         *,
+        record_usage: typing.Callable[[dict[str, typing.Any]], None],
         remove_think: bool = False,
         reasoning_level: str = "provider_default",
     ):
         self.api = api
         self.model_id = model_id
+        self.record_usage = record_usage
         self.remove_think = remove_think
         self.reasoning_level = reasoning_level
 
@@ -389,7 +391,7 @@ class LLMContextSummarizer:
 
         prompt = _build_llm_summary_prompt(current_messages, previous_summary=previous_summary)
         try:
-            response = await self.api.invoke_llm(
+            response = await self.api.invoke_llm_with_usage(
                 llm_model_uuid=self.model_id,
                 messages=[
                     Message(role="system", content=SUMMARIZATION_SYSTEM_PROMPT),
@@ -403,7 +405,10 @@ class LLMContextSummarizer:
             logger.warning("LLM context summarization failed; using deterministic fallback", exc_info=True)
             return None
 
-        summary_text = _message_content_text(response).strip()
+        # An empty summary can still have consumed tokens before the deterministic fallback.
+        if response.usage is not None:
+            self.record_usage(response.usage.model_dump(exclude_none=True))
+        summary_text = _message_content_text(response.message).strip()
         if not summary_text:
             logger.warning("LLM context summarization returned empty content; using deterministic fallback")
             return None
@@ -577,6 +582,7 @@ class ContextAssembler:
         summarizer: ContextSummarizer | None = None,
         token_counter: ContextTokenCounter | None = None,
         workspace_manager: typing.Any = None,
+        attachment_references: str | None = None,
     ):
         self.api = api
         self.ctx = ctx
@@ -584,6 +590,7 @@ class ContextAssembler:
         self.summarizer = summarizer
         self.token_counter = token_counter
         self.workspace_manager = workspace_manager
+        self.attachment_references = attachment_references
 
     async def assemble(self) -> ContextAssembly:
         frame = await self.load_frame()
@@ -667,6 +674,7 @@ class ContextAssembler:
             user_text=user_text,
             input_contents=self.ctx.input.contents,
             input_attachments=self.ctx.input.attachments,
+            attachment_references=self.attachment_references,
         )
         if user_message is not None:
             current_messages.append(user_message)
@@ -732,9 +740,9 @@ class ContextAssembler:
 
     async def _retrieve_rag_chunks(self, query_text: str) -> list[RagChunk]:
         with perf.span("agent.retrieval"):
-            if not query_text:
+            if not query_text or self.ctx.config.get("knowledge-auto-retrieve") is False:
                 return []
-            allowed_kb_ids = set(kb.kb_id for kb in self.api.get_allowed_knowledge_bases())
+            allowed_kb_ids = {kb.kb_id for kb in self.api.get_allowed_knowledge_bases() if "retrieve" in kb.operations}
             kb_ids = get_knowledge_base_ids(self.ctx.config, allowed_kb_ids)
             if not kb_ids:
                 return []

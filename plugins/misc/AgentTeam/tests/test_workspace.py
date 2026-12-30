@@ -1,10 +1,11 @@
 """Task targets, bounded collaborative routing and native schedule isolation."""
 
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from test_board import Client, complete_job, flow_client, new_card, prepare_team, tool_client
+from test_board import KEY, AgentTeam, Client, complete_job, flow_client, new_card, prepare_team, tool_client
 
 pytestmark = pytest.mark.asyncio
 
@@ -42,7 +43,13 @@ async def test_workflow_is_a_pinned_peer_not_a_team():
     assert not c.host.tasks
 
 
-async def test_queue_survives_restart_and_drains_once_in_arrival_order():
+def freeze_clock(monkeypatch, year):
+    # The test client loads the plugin with runpy rather than importing main.
+    monkeypatch.setitem(AgentTeam.sync.__globals__, 'now', lambda: datetime(year, 1, 1, tzinfo=timezone.utc))
+
+
+async def test_queue_survives_restart_and_drains_once_in_arrival_order(monkeypatch):
+    freeze_clock(monkeypatch, 2026)
     c = Client()
     c.page.plugin.get_config = lambda: dict(max_concurrent=1)
     first = await prepare_team(c)
@@ -55,7 +62,7 @@ async def test_queue_survives_restart_and_drains_once_in_arrival_order():
     await c.call('properties', id=third, team=t['id'])
     b = await c.call('coordinate', id=third, confirmed=True)
     assert [x['state'] for x in b['cards']] == ['queued', 'queued', 'running']
-    assert '_queued' not in str(b)
+    assert '_queued' not in str(b) and '_queue_revision' not in str(b)
     await c.call('dispatch', id=second, agent='editor', error=True)
     assert len(c.host.tasks) == 1
     c = Client(c.host)
@@ -68,7 +75,51 @@ async def test_queue_survives_restart_and_drains_once_in_arrival_order():
     b = await c.call('sync')
     assert b['cards'][0]['flow']['phase'] == 'planning'
     await c.call('sync')
-    assert len(c.host.tasks) == 3
+    assert [task['action_spec']['agent_uuid'] for task in c.host.tasks.values()] == ['writer', 'editor', 'lead']
+
+
+async def test_stopped_workflow_rejoins_behind_waiting_agent(monkeypatch):
+    freeze_clock(monkeypatch, 2026)
+    c, _, workflow = await flow_client()
+    c.page.plugin.get_config = lambda: dict(max_concurrent=1)
+    first = await prepare_team(c)
+    other = (await c.call('card', title='Other', brief='Next'))['cards'][0]['id']
+    await c.call('dispatch', id=first, agent='writer')
+    await c.call('coordinate', id=workflow, confirmed=True)
+    await c.call('dispatch', id=other, agent='editor')
+    await c.call('stop', id=workflow)
+    freeze_clock(monkeypatch, 2025)
+    await c.call('coordinate', id=workflow, confirmed=True)
+    c.host.finish()
+    await c.call('sync')
+    assert [task['action_spec'].get('agent_uuid') for task in c.host.tasks.values()] == ['writer', 'editor']
+    c.host.finish()
+    await c.call('sync')
+    tasks = list(c.host.tasks.values())
+    assert len(tasks) == 3 and tasks[-1]['action_spec']['workflow_uuid'] == 'wf'
+
+
+async def test_legacy_queue_drains_by_timestamp_before_new_entries(monkeypatch):
+    freeze_clock(monkeypatch, 2026)
+    c = Client()
+    c.page.plugin.get_config = lambda: dict(max_concurrent=1)
+    first = await prepare_team(c)
+    await c.call('dispatch', id=first, agent='writer')
+    for agent in ('editor', 'lead'):
+        key = (await c.call('card', title=agent, brief='Waiting'))['cards'][0]['id']
+        await c.call('dispatch', id=key, agent=agent)
+    board = json.loads(c.host.storage[KEY])
+    for card, second in zip(board['cards'][:2], (2, 1)):
+        card.pop('_queue_revision', None)
+        card['_queued']['since'] = f'2099-01-01T00:00:0{second}+00:00'
+    c.host.storage[KEY] = json.dumps(board).encode()
+    key = (await c.call('card', title='New', brief='Last'))['cards'][0]['id']
+    await c.call('dispatch', id=key, agent='writer')
+    for _ in range(3):
+        c.host.finish()
+        await c.call('sync')
+    agents = [task['action_spec']['agent_uuid'] for task in c.host.tasks.values()]
+    assert agents == ['writer', 'editor', 'lead', 'writer']
 
 
 async def start(mode='direct'):
@@ -89,7 +140,7 @@ async def test_member_handoff_runs_next_member_without_intermediate_leader():
     assert not flow['reviews']
     step = flow['steps'][1]
     assert step['member']['id'] == 'editor' and step['depends'] == [1]
-    assert 'Draft' in c.host.tasks[step['attempts'][0]['schedule']]['action_spec']['prompt_template']
+    assert 'Draft' in c.host.tasks[step['attempts'][0]['ref']]['action_spec']['prompt_template']
     complete_job(c, step, 'Approved')
     flow = (await c.call('sync'))['cards'][0]['flow']
     complete_job(c, flow['reviews'][0], {'decision': 'ready', 'summary': 'Ready'})
@@ -152,7 +203,7 @@ async def test_leader_can_choose_next_assignment_and_rerunning_preserves_rules()
     card = restarted['cards'][0]
     assert card['history'] == [{'flow': previous, 'attempts': []}]
     assert card['call_count'] == b['cards'][0]['call_count'] + 1
-    spec = c.host.schedule.create.call_args.kwargs['schedule_data']['action_spec']
+    spec = c.host.workspace.call.call_args.kwargs['action_spec']
     assert json.loads(spec['prompt_template'].splitlines()[-1])['team_instructions'] == 'Cite sources.'
 
 
@@ -312,11 +363,12 @@ async def test_task_scope_is_stable_across_submissions_and_rejects_changed_recei
     await c.call('dispatch', id=key, agent='editor')
     second = list(c.host.tasks.values())[-1]['action_spec']
     assert first['sandbox_scope'] == second['sandbox_scope']
-    second['sandbox_scope'] = 'task:other'
-    c.host.finish()
-    card = (await c.call('sync'))['cards'][0]
-    assert card['state'] == 'failed'
-    assert card['attempts'][-1]['reason'] == 'schedule_removed_or_changed'
+    ref = c.host.finish()
+    c.host.runs[ref]['run_id'] = 'another-task'
+    board = await c.call('sync')
+    assert board['unavailable'] == [key]
+    assert board['cards'][0]['state'] == 'running'
+    assert 'output' not in board['cards'][0]['attempts'][-1]
 
 
 async def test_project_sandbox_is_explicit_and_does_not_follow_a_project_label_alone():
@@ -344,3 +396,70 @@ async def test_every_coordinated_step_uses_the_parent_card_sandbox():
     await c.call('sync')
     assert len(c.host.tasks) == 3
     assert {item['action_spec']['sandbox_scope'] for item in c.host.tasks.values()} == {'task:' + key}
+
+
+async def test_member_workspaces_follow_the_approved_agent_through_handoff_and_review():
+    c = Client()
+    key = await prepare_team(c)
+    team = (await c.call('board'))['teams'][0]
+    await c.call('team', **dict(team, collaboration='direct'))
+    await c.call('properties', id=key, sandbox_mode='member')
+    board = await c.call('coordinate', id=key, confirmed=True)
+    complete_job(c, board['cards'][0]['flow']['planner'], {'steps': [{'member': 'm1', 'task': 'Draft'}]})
+    flow = (await c.call('sync'))['cards'][0]['flow']
+    complete_job(c, flow['steps'][0], {'output': 'Draft', 'handoff': {'member': 'm2', 'task': 'Check'}})
+    flow = (await c.call('sync'))['cards'][0]['flow']
+    complete_job(c, flow['steps'][1], 'Checked')
+    flow = (await c.call('sync'))['cards'][0]['flow']
+    complete_job(c, flow['reviews'][0], {'decision': 'ready', 'summary': 'Ready'})
+    assert (await c.call('sync'))['cards'][0]['state'] == 'done'
+    specs = [item['action_spec'] for item in c.host.tasks.values()]
+    assert [item['agent_uuid'] for item in specs] == ['lead', 'writer', 'editor', 'lead']
+    assert all('Each Agent has its own temporary /workspace' in item['prompt_template'] for item in specs)
+    assert 'Draft' in specs[2]['prompt_template']
+    scopes = [item['sandbox_scope'] for item in specs]
+    assert scopes[0] == scopes[3] and len(set(scopes)) == 3
+    assert all(scope.startswith('member:') and len(scope) <= 128 for scope in scopes)
+    await c.call('properties', id=key, sandbox_mode='task', error=True)
+
+
+async def test_member_workspaces_survive_reload_and_reject_a_different_members_receipt():
+    c = Client()
+    key = await prepare_team(c)
+    team = (await c.call('board'))['teams'][0]
+    await c.call('properties', id=key, sandbox_mode='member')
+
+    async def dispatch(card_id, agent):
+        await c.call('dispatch', id=card_id, agent=agent, sandbox_scope='task:forged', sandbox_mode='project')
+        return list(c.host.tasks.values())[-1]['action_spec']
+
+    first = await dispatch(key, 'writer')
+    c.host.finish()
+    c = Client(c.host)
+    await c.call('sync')
+    await c.call('status', id=key, state='todo')
+    again = await dispatch(key, 'writer')
+    assert first['sandbox_scope'] == again['sandbox_scope'] != 'task:forged'
+    c.host.finish()
+    await c.call('sync')
+    await c.call('status', id=key, state='todo')
+    other = await dispatch(key, 'editor')
+    assert other['sandbox_scope'] != first['sandbox_scope']
+    ref = c.host.finish()
+    c.host.runs[ref]['run_id'] = next(iter(c.host.runs.values()))['run_id']
+    board = await c.call('sync')
+    assert board['unavailable'] == [key]
+    assert 'output' not in board['cards'][0]['attempts'][-1]
+    board = await c.call('card', title='Two', brief='Next task', team=team['id'], sandbox_mode='member')
+    another = await dispatch(board['cards'][0]['id'], 'writer')
+    assert another['sandbox_scope'] != first['sandbox_scope']
+
+
+async def test_workflows_cannot_silently_share_a_member_workspace():
+    c, _, key = await flow_client()
+    await c.call('properties', id=key, sandbox_mode='member', error=True)
+    workflow = dict(workflow_id='wf', workflow_version='v1')
+    await c.call('card', title='W', brief='b', sandbox_mode='member', **workflow, error=True)
+    await c.call('properties', id=key, workflow_id='', sandbox_mode='member')
+    await c.call('properties', id=key, **workflow, error=True)
+    assert not c.host.tasks

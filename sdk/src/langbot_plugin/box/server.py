@@ -79,6 +79,7 @@ from .protocol import (
     CAP_CONDITIONAL_DELETE,
     CAP_FILE_BATCH,
     CAP_FILE_OPERATION,
+    CAP_RUN_OUTBOX,
     CAP_NETWORK_WORKSPACE,
     MIN_BOX_PROTOCOL_VERSION,
     build_init_capabilities,
@@ -1037,6 +1038,7 @@ class BoxServerHandler(Handler):
                         first=request.first,
                         last=request.last,
                         verify=request.verify,
+                        replace_digest=request.replace_digest,
                     )
                 finally:
                     await self.delete_local_file(
@@ -1299,6 +1301,7 @@ class BoxServerHandler(Handler):
                 CAP_MANAGED_PROCESS_RECEIPT: True,
                 CAP_FILE_OPERATION: True,
                 CAP_FILE_BATCH: True,
+                CAP_RUN_OUTBOX: True,
                 CAP_NETWORK_WORKSPACE: self._runtime.network_workspace,
                 CAP_DIRECTORY_ARCHIVE: True,
                 CAP_ARTIFACT_CACHE_PREFLIGHT: True,

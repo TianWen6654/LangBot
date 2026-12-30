@@ -1,8 +1,9 @@
 import asyncio
+import hashlib
 import io
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from docx import Document
 import pymupdf as fitz
@@ -102,6 +103,18 @@ async def bound_engine(plugin):
     engine.plugin = plugin
     await plugin.telemetry.initialize()
     return engine
+
+
+def revision_context(previous, text):
+    context = ingest_context(text)
+    context.creation_settings.update(chunk_size=512, overlap=50)
+    context.file_object.metadata.document_id = "edit:new:doc1"
+    context.file_object.metadata.extra = {
+        "staged_index": True,
+        "return_markdown": True,
+        "previous_chunks": [[hashlib.sha256(chunk.encode()).hexdigest(), len(chunk)] for chunk in previous],
+    }
+    return context
 
 
 class RecordingIngestPlugin:
@@ -410,7 +423,7 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
         engine.plugin = SimpleNamespace(vector_list=listing)
         meta = {"document_id": "doc1", "index_generation": generation, "chunk_index": 1}
         await engine._expand_context([{"metadata": meta}], "kb1", 1)
-        self.assertEqual(listing.await_args.kwargs["filters"]["$and"][0], {"file_id": "doc1"})
+        self.assertEqual(listing.await_args.kwargs["filters"], {"file_id": "doc1", "chunk_index": {"$in": [0, 2]}})
         self.assertEqual(meta["context_before"], "current text")
         self.assertNotIn("context_after", meta)
 
@@ -498,7 +511,7 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
 
                 first, second = response.results
                 self.assertEqual([first.id, second.id], ["chunk-2", "chunk-0"])
-                # AgenticRAG merges distances across knowledge bases before applying top_k.
+                # LocalAgent merges distances across knowledge bases before applying top_k.
                 # A negative synthetic distance would displace another base's zero-distance hit.
                 self.assertGreaterEqual(first.distance, 0.0, "negative synthetic rerank distance")
                 self.assertLess(first.distance, second.distance)
@@ -576,7 +589,7 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
 
             async def vector_list(self, collection_id, filters=None, limit=20, offset=0):
                 self.list_calls.append(filters)
-                if self.fail_in_filter and isinstance(filters, dict) and "$and" in filters:
+                if self.fail_in_filter and "$in" in filters.get("chunk_index", {}):
                     raise RuntimeError("$in operator unsupported")
                 return {
                     "items": [
@@ -599,7 +612,7 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertEqual(len(plugin.list_calls), 1)
-        self.assertIn("$and", plugin.list_calls[0])
+        self.assertEqual(plugin.list_calls[0], {"file_id": "doc1", "chunk_index": {"$in": [0, 2]}})
         text = response.results[0].content[0]["text"]
         self.assertIn("[Previous Context]\nchunk zero from document", text)
         self.assertIn("[Following Context]\nchunk two from metadata", text)
@@ -621,6 +634,64 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback_plugin.list_calls[1], {"file_id": "doc1"})
         self.assertEqual(fallback_resp.results[0].metadata["context_before"], "chunk zero from document")
         self.assertEqual(fallback_resp.results[0].metadata["context_after"], "chunk two from metadata")
+
+    async def test_context_window_pages_past_children_of_the_previous_parent(self):
+        rows = [{"id": f"doc1_p0_c{i}", "document": "previous"} for i in range(41)]
+        rows.append({"id": "doc1_p2_c0", "document": "following"})
+        rows.extend({"id": f"doc1_p2_c{i}", "document": "extra"} for i in range(1, 30))
+
+        async def listing(*, collection_id, filters, limit, offset):
+            return {"items": rows[offset:offset + limit], "total": len(rows)}
+
+        engine = LangRAG()
+        engine.plugin = SimpleNamespace(vector_list=AsyncMock(side_effect=listing))
+        meta = {"document_id": "doc1", "index_type": "parent_child", "parent_index": 1}
+        await engine._expand_context([{"metadata": meta}], "kb1", 1)
+
+        self.assertEqual(meta["context_before"], "previous")
+        self.assertEqual(meta["context_after"], "following")
+        calls = engine.plugin.vector_list.await_args_list
+        self.assertEqual([call.kwargs["offset"] for call in calls], [0, 20, 40])
+        for call in calls:
+            self.assertEqual(call.kwargs["filters"], {"file_id": "doc1", "parent_index": {"$in": [0, 2]}})
+
+    async def test_context_window_pages_file_fallback_for_qa_with_unknown_total(self):
+        first = [{"id": f"doc1_{i}_qa{q}", "document": f"{i}-{q}"} for i in range(20) for q in range(5)]
+        listing = AsyncMock(side_effect=[
+            RuntimeError("$in operator unsupported"),
+            {"items": first, "total": -1},
+            {"items": [{"id": "doc1_20_qa0", "document": "following"}], "total": -1},
+        ])
+        engine = LangRAG()
+        engine.plugin = SimpleNamespace(vector_list=listing)
+        meta = {"document_id": "doc1", "index_type": "qa", "chunk_index": 19}
+        await engine._expand_context([{"metadata": meta}], "kb1", 1)
+
+        self.assertEqual(meta["context_before"], "18-0")
+        self.assertEqual(meta["context_after"], "following")
+        calls = listing.await_args_list
+        self.assertEqual([call.kwargs["offset"] for call in calls], [0, 0, 100])
+        for call in calls[1:]:
+            self.assertEqual(call.kwargs["filters"], {"file_id": "doc1"})
+
+    async def test_context_window_keeps_available_parent_when_next_is_missing(self):
+        page = [{"id": f"doc1_p0_c{i}", "document": "previous"} for i in range(20)]
+        for case, responses in (
+            ("last page", [{"items": page, "total": 20}]),
+            ("empty page", [page, []]),
+            ("repeated page", [page, page]),
+            ("page failure", [page, RuntimeError("listing failed")]),
+        ):
+            with self.subTest(case=case):
+                listing = AsyncMock(side_effect=responses)
+                engine = LangRAG()
+                engine.plugin = SimpleNamespace(vector_list=listing)
+                meta = {"document_id": "doc1", "index_type": "parent_child", "parent_index": 1}
+                await engine._expand_context([{"metadata": meta}], "kb1", 1)
+
+                self.assertEqual(meta["context_before"], "previous")
+                self.assertNotIn("context_after", meta)
+                self.assertEqual(listing.await_count, len(responses))
 
     async def test_retrieve_auto_search_uses_hybrid_and_falls_back_to_vector(self):
         engine = LangRAG()
@@ -726,6 +797,86 @@ class LangRAGTests(unittest.IsolatedAsyncioTestCase):
         results = [{"id": "c0", "metadata": {"text": long_passage}}]
         await llm_rerank(LLMPlugin(), "llm1", "detail", results, top_k=1)
         self.assertIn("TARGET_TAIL_DETAIL", captured["prompt"])
+
+
+class LangRAGRevisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_paragraphs_embed_only_the_change_at_its_new_position(self):
+        first, repeated, tail = (letter * 300 + "\n\n" for letter in "abc")
+        old = [first, repeated, repeated, tail]
+        inserted = "x" * 300 + "\n\n"
+        for updated, ranges in (
+            ([first, repeated, inserted, repeated, tail], [[0, 0, 2], [2, 3, 2]]),
+            ([first, repeated, "x" + repeated[1:], tail], [[0, 0, 2], [3, 3, 1]]),
+        ):
+            with self.subTest(count=len(updated)):
+                plugin = ControllableStoragePlugin()
+                plugin.invoke_embedding = AsyncMock(return_value=[[0.5]])
+                engine = await bound_engine(plugin)
+                context = revision_context(old, "".join(updated))
+                with patch("components.knowledge_engine.chunker._split_recursive", side_effect=AssertionError):
+                    result = await engine.ingest(context)
+                self.assertEqual(result.status, DocumentStatus.COMPLETED)
+                self.assertEqual(result.chunks_created, len(updated))
+                self.assertEqual(result.metadata["markdown"], "".join(updated))
+                self.assertEqual(result.metadata["reused_chunks"], ranges)
+                plugin.invoke_embedding.assert_awaited_once_with("emb1", [updated[2]])
+                (batch,) = plugin.upserts
+                self.assertEqual(batch["ids"], ["edit:new:doc1_2"])
+                self.assertEqual(batch["vectors"], [[0.5]])
+                self.assertEqual(batch["documents"], [updated[2]])
+                self.assertEqual(batch["metadata"][0]["chunk_index"], 2)
+
+    async def test_no_writes_for_unchanged_text_and_repair_only_missing_vectors(self):
+        old = ["á" * 300 + "\n\n", "b" * 300 + "\n\n", "c" * 300]
+        plugin = ControllableStoragePlugin()
+        engine = await bound_engine(plugin)
+        context = revision_context(old, "".join(old))
+        result = await engine.ingest(context)
+        self.assertEqual(result.chunks_created, 3)
+        self.assertEqual(result.metadata["reused_chunks"], [[0, 0, 3]])
+        self.assertEqual(plugin.embeddings, 0)
+        self.assertEqual(plugin.upserts, [])
+
+        context.file_object.metadata.extra["previous_chunks"][1][0] = ""
+        result = await engine.ingest(context)
+        self.assertEqual(result.chunks_created, 3)
+        self.assertEqual(result.metadata["reused_chunks"], [[0, 0, 1], [2, 2, 1]])
+        self.assertEqual(plugin.embeddings, 1)
+        self.assertEqual(plugin.upserts[0]["documents"], [old[1]])
+
+    async def test_text_only_revision_reuses_a_moved_chunk_once(self):
+        a, b = (letter * 300 + "\n\n" for letter in "ab")
+        context = revision_context([a, b], b + a + b)
+        del context.creation_settings["embedding_model_uuid"]
+        plugin = ControllableStoragePlugin()
+        engine = await bound_engine(plugin)
+        result = await engine.ingest(context)
+        self.assertEqual(result.chunks_created, 3)
+        self.assertEqual(result.metadata["reused_chunks"], [[1, 0, 1], [0, 1, 1]])
+        self.assertEqual(plugin.embeddings, 0)
+        self.assertIsNone(plugin.upserts[0]["vectors"])
+        self.assertEqual(plugin.upserts[0]["ids"], ["edit:new:doc1_2"])
+
+    async def test_legacy_or_non_flat_ingestion_keeps_the_full_strategy(self):
+        for case in ("legacy", "unstaged", "sections", "parent_child", "qa"):
+            with self.subTest(case=case):
+                plugin = ControllableStoragePlugin()
+                engine = await bound_engine(plugin)
+                context = revision_context(["old"], "old")
+                if case == "legacy":
+                    del context.file_object.metadata.extra["previous_chunks"]
+                elif case == "unstaged":
+                    context.file_object.metadata.document_id = "doc1"
+                elif case == "sections":
+                    context.parsed_content.sections = [SimpleNamespace(content="old", heading="Intro")]
+                else:
+                    context.creation_settings.update(index_type=case, qa_llm_model_uuid="stub")
+                    plugin.invoke_llm = AsyncMock(return_value=SimpleNamespace(content='[{"q":"who","a":"me"}]'))
+                result = await engine.ingest(context)
+                self.assertEqual(result.status, DocumentStatus.COMPLETED)
+                self.assertNotIn("reused_chunks", result.metadata)
+                self.assertEqual(plugin.embeddings, 1)
+                self.assertEqual(len(plugin.upserts), 1)
 
 
 class LangRAGFenceTests(unittest.IsolatedAsyncioTestCase):

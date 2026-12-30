@@ -467,13 +467,21 @@ writer behind. Keep its reservation until recovery can prove that cleanup is saf
 After a confirmed stop, release the mount and remove an owned temporary directory.
 Named durable workspaces survive a normal stop. The Runtime coordinates their
 owner locks, reset and checkpoints through `box/durable_workspaces.py`.
+`SessionWorkspace.managed_mount` reserves a managed file lease only after the
+provider journal records a new writer. Once bound, the same typed file RPC
+handles read, write and list operations under the session generation across
+local directories, mounted volumes and remote sandboxes. Only the selected
+backend knows how the guest accesses those files.
 `retains_workspace_on_timeout` tells Core whether the successor may contain edits
 to earlier inputs. This covers named workspaces and actual managed file leases.
 Core checks retained bytes before reuse and can re-import authorized inputs into
 a fresh directory. File-pool pressure may evict an idle lease before its TTL.
 A mounted provider verifies exclusive access, mount identity and native quotas.
 Its feature name must match in INIT and status. A failed mount never selects
-local storage. See the [storage contract](../dev-docs/review/box-architecture.md)
+local storage. Core gets static provider capabilities from `workspace_profiles()`. A directory
+provider binds its own handle with `prepare_bind`. A pending start keeps that
+handle when recovery needs it. `WorkspaceOperation` validates file and version
+requests independently of the storage provider. See the [storage contract](../dev-docs/review/box-architecture.md)
 and [provider tests](tests/box/test_workspace_storage.py).
 
 Transfer payloads are assembled through private, inode-bound staging files and are
@@ -498,7 +506,13 @@ Upgrade Core, Box Runtime, Plugin Runtime, SDK and LocalAgent together.
 `selected_ids` directly and never falls back to a second export.
 `message.completed.file_ids` attaches explicitly exported files to Pipeline output;
 Agents send them explicitly with `ctx.reply_files()`, subject to event reply permission.
-When a Runner wants Box paths, it calls
+Runners can keep one `ctx.planned_box_files()` result for the run. The Host
+issues input destinations and an outbox without opening a Box. On first use,
+`await plan.open(ctx, reuse_key_factory)` coalesces acquisition, checks the
+binding and opts into Host-side staging for literal paths. The Host resolves
+refs from its own plan. A Box file operation ensures the scoped outbox exists
+on first use in each generation. Dynamic paths and Hosts without a plan use
+explicit imports. To reflect an explicit import in the input model, call
 `ctx.input.apply_box_imports(await ctx.import_box_attachments())`.
 The update matches input refs, leaves unmatched attachments and model content
 alone, and is optional. The Runner still chooses when to import and how to
@@ -795,6 +809,34 @@ metered; compute still passes through unit admission and provider recovery.
 Retention is best effort: when the workspace or node reservation is full, the
 least recently used lease without a live writer is fenced and deleted to make
 room; a failed deletion keeps its reservation for the reaper.
+
+### Managed assistant checkpoints
+
+With `assistant_workspace_checkpoints` enabled, the admission-controlled
+OpenSandbox file pool can also advertise `managed_workspace_checkpoints`.
+This requires turn release, a locked POSIX Runtime and access to guest-owned
+files (UID 65534, or root with permission to restore UID/GID 65534).
+The last quiescent assistant turn stops compute instead of retaining a paused
+allocation. A live or uncertain recovery owner fences both capture and restore.
+Other sessions keep their existing pause and file-retention policy.
+
+Core uses the same checkpoint RPC and tenant ContentStore as local durable
+workspaces. Each page rechecks admission and the platform account. The Runtime
+resolves the reserved assistant directory from its own lease journal. It never
+accepts a client path. A restored tree occupies a quota-counted slot, stages
+outside the mounted subdirectory and is published only when complete.
+One pool writer marker stays beside the private Runtime lease journal. A
+tenant-specific writer ID derived from it survives eviction and restart.
+`require_workspace_files` prevents a concurrent eviction from silently
+starting an empty project.
+An expired cache is restored from the latest successful checkpoint on demand.
+Core records a pending generation before allowing edits and clears it with
+the successful checkpoint publication. The assistant can retry a failed
+capture while the files are present. If the cache expires first, it reports
+`recovery_required` and blocks automatic opening. Only an explicit restore of
+the last confirmed checkpoint or a project reset permits further work.
+Each transfer pins its own slot during file IO. Shutdown drains admitted pages
+before releasing Runtime ownership.
 
 Both idle eviction and expiration fence their selected leases in the journal
 before removing directories. Successful removals release their reservations

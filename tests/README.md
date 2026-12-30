@@ -25,7 +25,7 @@ then quote the full ID including brackets.
 | LocalAgent timeout renewal | `tests/e2e/test_local_runner_fake_provider.py::test_progress_renews_local_agent_tool_loop` | The run outlasts its original timeout, completes both tool calls and records the extended deadline in SQLite. |
 | Tool results | `tests/e2e/test_local_runner_fake_provider.py::test_local_runner_executes_authorized_tool_loop_through_host_action` | The next model request includes the tool result. Tool events precede message and run completion. |
 | RAG context | `tests/e2e/test_local_runner_fake_provider.py::test_local_runner_retrieves_authorized_rag_context_through_host_action` | The fake knowledge base receives the expected query and the retrieved text reaches the model. |
-| Customer support | `tests/e2e/test_knowledge_customer_journey.py` | Revise a returns policy and verify the evidence reaching the scripted model through automatic lookup and AgenticRAG. Uses LocalAgent, LangRAG and AgenticRAG with no vector store. |
+| Customer support | `tests/e2e/test_knowledge_customer_journey.py` | Revise a returns policy and verify the evidence reaching the scripted model through automatic, on-demand and disabled lookup. Uses LocalAgent and LangRAG with no vector store. |
 | Shared provider concurrency | `tests/e2e/test_local_runner_fake_provider.py::test_local_runner_shared_provider_counts_and_group_history` | Token counts overlap, eight conversations retain their own history across two turns, and all 16 runs complete. |
 | Scheduled external replies | `tests/e2e/test_external_runners_protocol_e2e.py::test_scheduled_conversation --required-suite external_runner_protocol` | Dify, Coze and n8n receive a group task or continue a private chat. Match the outbound instruction, user, persisted Run and one signed callback. Requires the wheelhouse below. |
 | Adapter delivery | `tests/unit_tests/platform/test_line_eba_adapter.py tests/unit_tests/platform/test_openclaw_weixin_client.py tests/unit_tests/platform/test_telegram_eba_adapter.py` | LINE acknowledges before a listener finishes and pushes to the intended user. Weixin retries the endpoint returned on the wire. Telegram keeps ordinary replies in their group and forum replies in their topic. |
@@ -78,12 +78,13 @@ LangBot uses a layered quality gate system for developers and CI:
 | **Backend E2E** | `uv run --python 3.12 pytest tests/e2e -q --tb=short` | Starts a real LangBot process with minimal config | Before release, CI |
 | **Box Integration** | `uv run --python 3.12 pytest tests/integration/box -q --tb=short` | Real Box sandbox/runtime integration | Before Box/runtime changes, CI |
 | **Frontend E2E** | `cd web && pnpm test:e2e` | Playwright smoke tests with mocked backend and Space APIs | Before web changes, CI |
+| **Installed WebUI** | `uv run --no-sync pytest tests/daily/test_browser_journeys.py --required-suite browser_pr` | Chromium, Core, SQLite, installed plugins and loopback models | PR browser worker, after building Web |
 | **Coverage Gate** | `make test-coverage` or `bash scripts/test-coverage.sh` | All tests with coverage, threshold: 18% | Before merge, CI |
 | **Full Local** | `make test-all-local` | Quick + Integration + Coverage | Before major changes |
 
 **Note**: PostgreSQL migration tests and slow tests are NOT in local default
-gates. They run in separate CI workflows. Frontend Playwright tests live under
-`web/tests/e2e` and are documented in `web/README.md`.
+gates. They run in separate CI workflows. See [installed browser acceptance](../tools/docs/regression.md#installed-browser-acceptance)
+for the feature matrix, test dependencies and receipt checks.
 
 ### Developer Workflow
 
@@ -440,13 +441,25 @@ Box integration job checks Docker availability before running the tests.
 
 ### Running frontend E2E tests
 
-Frontend E2E tests live in `web/tests/e2e` and use Playwright. They start Vite
-and mock the LangBot backend and Space APIs, so no backend process is required.
+The default Playwright project starts Vite and uses fixtures in `web/tests/e2e`.
 
 ```bash
 cd web
 pnpm test:e2e
 ```
+
+For changes that cross the WebUI and Core boundary, run the installed browser
+tests from the repository root on Linux. These start an isolated Core and Plugin
+Runtime per feature. The local model checks the messages it actually receives.
+
+```bash
+uv sync --dev --frozen
+(cd web && pnpm install --frozen-lockfile && pnpm exec playwright install chromium && pnpm build)
+uv run --no-sync pytest tests/daily/test_browser_journeys.py --required-suite browser_pr -q
+```
+
+Use `daily_browser` for the full [feature manifest](daily/browser_cases.json).
+The separate Runner startup and public API key checks have their own fixtures.
 
 ### Known Issues
 
@@ -475,7 +488,8 @@ See the [acceptance matrix](../dev-docs/CROSS_COMPONENT_TESTING.md).
 Startup E2E and Box integration run on Python 3.12. Broad PRs run browser and
 backend startup tests in parallel. The five real-clock telemetry and permission
 scenarios run on related changes, on missing diffs and on every full Daily or
-manual run. Frontend-only PRs keep the single real browser journey.
+manual run. Frontend PRs run the Runner startup check and the installed
+model, knowledge and dispatch groups on the same browser worker.
 Frontend Playwright smoke tests run in `.github/workflows/frontend-tests.yml`.
 
 ## Adding New Tests

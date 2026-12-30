@@ -28,7 +28,7 @@ from langbot.pkg.telemetry import usage
 
 from .vector_index import VectorIndexConflict
 from .base import KnowledgeBaseInterface
-from . import document_images
+from . import document_images, incremental
 from .settings import LANGRAG_PLUGIN_ID, effective_retrieval_settings, retrieval_mode
 
 
@@ -212,6 +212,11 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
                 del raw
             extra = {'return_markdown': True, **images.options()} if generation and convert_to_markdown else {}
 
+            signature = (
+                await incremental.embedding_signature(self.ap, execution_context, self.knowledge_base_entity)
+                if generation
+                else None
+            )
             # From dispatch until a valid response, failure is an unknown outcome.
             dispatched = True
             result = await self._ingest_document(
@@ -270,7 +275,8 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
             )
             async with transaction:
                 if generation:
-                    await self.publish_markdown_index(execution_context, file, generation)
+                    upload = incremental.Revision(generation, signature) if signature else generation
+                    await self.publish_markdown_index(execution_context, file, upload)
                 if not await self._set_file_status(
                     execution_context,
                     file.uuid,
@@ -907,7 +913,7 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
             return markdown, images.ids
         raise ValueError('The knowledge engine could not return the parsed original')
 
-    async def stage_markdown_index(self, execution_context, file, markdown: str) -> str:
+    async def stage_markdown_index(self, execution_context, file, markdown: str) -> str | incremental.Revision:
         """Build with the KB's configured LangRAG strategy and embeddings, outside the publish transaction."""
         if not self._supports_markdown_index():
             raise ValueError('This knowledge engine does not support Markdown editing')
@@ -915,9 +921,22 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
         generation = draft_document_id(file.uuid)
         if self.knowledge_base_entity.vector_operation:
             raise VectorIndexConflict('Wait for the vector index update before saving a document')
-        # Empty documents have a readable source and no searchable chunks.
+        kb = self.knowledge_base_entity
+        # Clearing a document must not require an available embedding model.
         if not markdown.strip():
+            if (
+                kb.retrieval_mode == 'hybrid'
+                and getattr(file, 'document_version', 0)
+                and await self.ap.vector_db_mgr.supports_chunk_reuse()
+            ):
+                return incremental.Revision(generation, None, retained={})
             return generation
+        signature = await incremental.embedding_signature(self.ap, execution_context, kb)
+        revision = incremental.Revision(generation, signature)
+        ids, manifest, metadata = await incremental.previous_chunks(self.ap, execution_context, kb, file, signature)
+        parsed = document_images.pdf_content(markdown) if file.extension == 'pdf' else {'text': markdown}
+        if metadata:
+            parsed['metadata'] = metadata
         try:
             result = await self._ingest_document(
                 execution_context,
@@ -926,16 +945,18 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
                     'filename': file.display_name or file.file_name,
                     'file_size': len(markdown.encode('utf-8')),
                     'mime_type': 'text/markdown',
+                    **({'extra': {'previous_chunks': manifest}} if manifest else {}),
                 },
                 '',
-                parsed_content=document_images.pdf_content(markdown) if file.extension == 'pdf' else {'text': markdown},
+                parsed_content=parsed,
             )
             if result.get('status') != 'completed' or result.get('document_id') != generation:
                 raise ValueError(result.get('error_message') or 'The knowledge engine could not build this revision')
+            incremental.reuse_plan(revision, result, ids, manifest)
         except (Exception, asyncio.CancelledError):
             await self.discard_markdown_index(execution_context, generation)
             raise
-        return generation
+        return revision if signature or revision.retained is not None else generation
 
     async def publish_markdown_index(self, execution_context, file, generation):
         """The caller has locked/inserted the file and owns the revision CAS transaction."""
@@ -953,8 +974,20 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
         )
         if locked.rowcount != 1:
             raise VectorIndexConflict('The knowledge base index changed while saving. Retry the document operation.')
-        await self.ap.rag_runtime_service.text_store.publish_draft(
-            execution_context, self.get_uuid(), file.uuid, generation, file.display_name or file.file_name
+        revision = generation if isinstance(generation, incremental.Revision) else None
+        if revision is not None:
+            generation = revision.generation
+            if revision.signature and revision.signature != await incremental.embedding_signature(
+                self.ap, execution_context, self.knowledge_base_entity
+            ):
+                raise VectorIndexConflict('Embedding configuration changed during indexing')
+        retired = await self.ap.rag_runtime_service.text_store.publish_draft(
+            execution_context,
+            self.get_uuid(),
+            file.uuid,
+            generation,
+            file.display_name or file.file_name,
+            **({'revision': revision} if revision else {}),
         )
         await self.ap.persistence_mgr.execute_async(
             sqlalchemy.update(persistence_rag.File)
@@ -965,10 +998,18 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
             )
             .values(index_generation=generation, engine_document_id=file.uuid)
         )
+        if revision and self.knowledge_base_entity.retrieval_mode == 'hybrid':
+            return incremental.RetiredChunks(retired)
 
     async def discard_markdown_index(self, execution_context, generation):
         """Remove an abandoned build or retired physical vectors, never the published source rows."""
         await self._assert_execution_context(execution_context)
+        if isinstance(generation, incremental.RetiredChunks):
+            if generation.ids:
+                await self.ap.vector_db_mgr.retire_chunks(execution_context, self.get_uuid(), generation.ids)
+            return
+        if isinstance(generation, incremental.Revision):
+            generation = generation.generation
         file = persistence_rag.File
         active = sqlalchemy.select(file.uuid).where(
             file.workspace_uuid == execution_context.workspace_uuid,
@@ -995,7 +1036,21 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
             ).scalar_one_or_none()
             if (await uow.execute(active)).first():
                 return
-            if draft_owner(generation):
+            if owner := draft_owner(generation):
+                # A lost acknowledgement can arrive after another revision retained these vectors.
+                chunk = persistence_rag.KnowledgeTextChunk
+                live = (
+                    sqlalchemy.select(chunk.id)
+                    .where(
+                        chunk.workspace_uuid == execution_context.workspace_uuid,
+                        chunk.kb_id == self.get_uuid(),
+                        chunk.document_id == owner,
+                        chunk.attributes['index_generation'].as_string() == generation,
+                    )
+                    .limit(1)
+                )
+                if (await uow.execute(live)).first():
+                    return
                 await self.ap.rag_runtime_service.text_store.delete_document(
                     execution_context, self.get_uuid(), generation
                 )
@@ -1059,7 +1114,16 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
 
         # The plugin call may outlive the original placement generation.
         await self._assert_execution_context(execution_context)
+        published = (
+            not incomplete
+            and self._supports_markdown_index()
+            and file.index_generation
+            and draft_owner(file.index_generation) == file_id
+        )
         async with self.ap.persistence_mgr.tenant_uow(execution_context.workspace_uuid):
+            if incomplete or published:
+                # Match the publication lock order before releasing shared images.
+                await self._lock_index_for_removal(execution_context)
             if incomplete:
                 await self._remove_incomplete_index(execution_context, file_id, file.status)
             if self._supports_markdown_index():
@@ -1071,6 +1135,15 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
                     holder_type='knowledge_file',
                     holder_id=file.uuid,
                 )
+            if published:
+                # The engine acknowledged this generation. Retire its index
+                # under the Host write lock, rechecking for a concurrent edit.
+                try:
+                    await self.ap.rag_runtime_service.vector_delete(
+                        execution_context, self.get_uuid(), [file.index_generation]
+                    )
+                except WorkspaceNotFoundError as exc:
+                    raise VectorIndexConflict('Document changed during deletion. Refresh and retry.') from exc
             statement = (
                 sqlalchemy.delete(persistence_rag.File)
                 .where(persistence_rag.File.workspace_uuid == execution_context.workspace_uuid)
@@ -1089,16 +1162,13 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
                     execution_context, self.get_uuid(), file_id
                 )
 
-    async def _remove_incomplete_index(self, execution_context, file_id, status):
-        """Only Core-owned LangRAG uploads can be retired without an upstream acknowledgement."""
-        workspace = execution_context.workspace_uuid
-        kb_id = self.get_uuid()
-        kb, file = persistence_rag.KnowledgeBase, persistence_rag.File
+    async def _lock_index_for_removal(self, execution_context):
+        kb = persistence_rag.KnowledgeBase
         locked = await self.ap.persistence_mgr.execute_async(
             sqlalchemy.update(kb)
             .where(
-                kb.workspace_uuid == workspace,
-                kb.uuid == kb_id,
+                kb.workspace_uuid == execution_context.workspace_uuid,
+                kb.uuid == self.get_uuid(),
                 kb.deleting.is_(False),
                 kb.knowledge_engine_plugin_id == LANGRAG_PLUGIN_ID,
                 kb.retrieval_mode == self.knowledge_base_entity.retrieval_mode,
@@ -1108,6 +1178,12 @@ class RuntimeKnowledgeBase(KnowledgeBaseInterface):
         )
         if locked.rowcount != 1:
             raise VectorIndexConflict('Knowledge base configuration changed. Retry removing the document.')
+
+    async def _remove_incomplete_index(self, execution_context, file_id, status):
+        """Only Core-owned LangRAG uploads can be retired without an upstream acknowledgement."""
+        workspace = execution_context.workspace_uuid
+        kb_id = self.get_uuid()
+        file = persistence_rag.File
         pending = await self.ap.persistence_mgr.execute_async(
             sqlalchemy.select(file.uuid).where(
                 file.workspace_uuid == workspace,
@@ -1688,8 +1764,8 @@ class RAGManager:
             runtime = self.knowledge_bases.get((execution_context.workspace_uuid, kb_uuid))
             if not runtime or not runtime._supports_markdown_index():
                 return runtime
-            # Other Core processes may have completed a transition. In-flight edits retain
-            # their captured epoch; new operations use fresh plugin settings.
+            # Other Core processes may have saved settings or completed an index
+            # transition. Keep the captured runtime intact for in-flight work.
             kb = persistence_rag.KnowledgeBase
             row = (
                 await self.ap.persistence_mgr.execute_async(
@@ -1702,7 +1778,8 @@ class RAGManager:
             return None
         prior = runtime.knowledge_base_entity
         if (
-            row.creation_settings != prior.creation_settings
+            row.config_revision != prior.config_revision
+            or row.creation_settings != prior.creation_settings
             or row.vector_operation != prior.vector_operation
             or row.retrieval_mode != prior.retrieval_mode
             or (row.vector_index_state or {}).get('epoch') != (prior.vector_index_state or {}).get('epoch')

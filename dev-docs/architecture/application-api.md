@@ -215,14 +215,57 @@ for that path and requires text and the processing file ID for each chunk.
 Search and list expose only completed files in the current Workspace and base.
 The SDK sends an empty query vector for a text query. The existing
 `knowledge.vector` grant still applies. New LangRAG bases with an embedding
-model use `vector` storage and retain their configured retrieval settings.
-Pre-upgrade bases and other engines keep the `legacy` storage path.
+model use `hybrid` where full-text storage is available. Legacy and external
+engines keep their existing indexing paths.
+
+#### Incremental Markdown publication
+
+Core can send a transient `previous_chunks` array in staged ingestion metadata
+for a flat document of up to 16,384 chunks. Each entry contains the SHA-256
+of the exact UTF-8 indexing input and its character count. An empty digest
+means that the backing vector is missing. A cooperating LangRAG sends only
+new chunks under the draft generation and reports `reused_chunks` ranges as
+`[old_position, new_position, count]`. The total includes retained chunks.
+The prior protocol still works when either peer lacks the extension.
+
+The Host stores one model configuration fingerprint in the first chunk's
+private metadata. Chroma and pgvector support exact identity lookup and
+retirement. Core verifies vector existence and ownership and rechecks model
+configuration at publication. Missing provenance, other adapters and unsupported
+strategies fall back to rebuilding. A revision can retain old chunk IDs and
+physical vector generations. The file generation still fences mutations.
+File filters resolve all live generations. For LangRAG's filtered neighbor
+lookup the Host supplies the current publication ID and logical position,
+even if the backing vector
+predates that publication. This keeps existing plugin releases compatible.
+A concurrent publication changes the prefix and prevents stale matches.
+Search hits and ordinary listings retain their real chunk IDs.
+
+Inside the version compare-and-swap transaction, validate coverage, move
+retained positions, remove superseded rows and promote the draft. After
+commit delete only the retired vector IDs. Failure and cancellation discard
+only the attempted generation.
+
+Upgrade every Core sharing a database before rolling out the new LangRAG
+plugin. Keep a coordinated database and vector backup. Rolling the plugin
+back alone is supported. An older Core cannot resolve multiple physical
+generations for one file. Before downgrading Core, quiesce edits and restore
+a matching pre-upgrade backup or rebuild the affected files under the current
+Core with a non-incremental plugin. Verify one physical generation per file.
+Switching vector search off and on does not consolidate chunk IDs. A normal
+save appends a revision and can prune history under the retention policy.
 
 ### Editing LangRAG documents
 
 The Workspace assistant and MCP use the catalog operations for listing files, reading the current or a past revision, creating documents and replacing one unique passage. The assistant asks for approval on writes. Account and API key clients can use the operation endpoint directly, including full saves and version restores. `knowledge.document.edit` requires the exact old text and the expected version. Both the read and the final publication check the version.
 
 A chat Agent gets the Host tool `knowledge_document` only on an incoming platform message. Its owner selects `config.editable_knowledge_base_uuids` from the active Runner's `knowledge-bases`. The Host intersects that list with resolved resources and checks the Runner's tool permissions and installation's `knowledge.read` grant. The tool uses the existing Runner tool protocol. The run snapshot and current Agent config must both authorize the target. A tool call builds a processor context scoped to one of `knowledge.file.list`, `knowledge.document.get`, `knowledge.document.create` and `knowledge.document.edit`. The tool cannot publish a full replacement, restore a version, delete a file or change index settings. Existing independently granted Workspace operations retain their own scopes.
+
+### Rerank results
+
+For plugins, Runners and workflows, `invoke_rerank` accepts only integer indices into the batch sent to the provider
+(the first 64 documents at most). Each index keeps its highest score. Ties follow provider order at that score.
+Core applies `top_k` to these distinct candidates and leaves any backfill to the caller.
 
 ### Workflow runs
 
